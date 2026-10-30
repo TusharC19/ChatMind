@@ -45,10 +45,12 @@ def analyze_candidates(
     window=2,
     batch_size=5,
     delay=1,
-    max_batches=None
+    max_batches=None,
+    progress_callback=None
 ):
     """
     Analyze candidate messages using batched Gemini requests.
+    Supports progress_callback(batch_index, total_batches, message_ids) for UI updates.
     """
 
     batches = create_batches(
@@ -80,6 +82,12 @@ def analyze_candidates(
             f"{batch_index}/{total_batches} "
             f"(message_ids={message_ids})"
         )
+
+        if progress_callback is not None:
+            try:
+                progress_callback(batch_index, total_batches, message_ids)
+            except Exception:
+                pass
 
         try:
 

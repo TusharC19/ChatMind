@@ -93,19 +93,29 @@ def _evidence_exists_in_context(evidence, context):
         return True
 
     # Normalize whitespace
-    normalized_evidence = re.sub(
-        r"\s+",
-        " ",
-        evidence
-    )
+    normalized_evidence = re.sub(r"\s+", " ", evidence)
+    normalized_context = re.sub(r"\s+", " ", context)
 
-    normalized_context = re.sub(
-        r"\s+",
-        " ",
-        context
-    )
+    if normalized_evidence in normalized_context:
+        return True
 
-    return normalized_evidence in normalized_context
+    # Strip surrounding quotes and punctuation
+    clean_ev = re.sub(r"[^a-z0-9\s]", " ", normalized_evidence).strip()
+    clean_ev = re.sub(r"\s+", " ", clean_ev)
+    clean_ctx = re.sub(r"[^a-z0-9\s]", " ", normalized_context).strip()
+    clean_ctx = re.sub(r"\s+", " ", clean_ctx)
+
+    if clean_ev and clean_ev in clean_ctx:
+        return True
+
+    # Token overlap: if at least 80% of words in the evidence phrase exist in context
+    ev_tokens = clean_ev.split()
+    if len(ev_tokens) >= 3:
+        matched = sum(1 for tok in ev_tokens if tok in clean_ctx)
+        if matched / len(ev_tokens) >= 0.80:
+            return True
+
+    return False
 
 
 # --------------------------------------------------

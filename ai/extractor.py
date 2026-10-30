@@ -55,15 +55,30 @@ class BatchExtractionResult(BaseModel):
     results: list[ExtractionResult]
 
 
-api_key = os.getenv("GEMINI_API_KEY")
+AVAILABLE_MODELS = [
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
+    "gemini-1.5-flash",
+    "gemini-3.1-flash-lite",
+]
 
-if not api_key:
-    raise ValueError(
-        "GEMINI_API_KEY was not found in .env"
-    )
+_client = None
 
+def get_gemini_client():
+    """Lazily initialize Google GenAI Client with validation."""
+    global _client
+    if _client is not None:
+        return _client
 
-client = genai.Client(api_key=api_key)
+    load_dotenv()
+    api_key = os.getenv("GEMINI_API_KEY")
+    if not api_key:
+        raise ValueError(
+            "GEMINI_API_KEY was not found in .env. "
+            "Please set your GEMINI_API_KEY in the .env file."
+        )
+    _client = genai.Client(api_key=api_key)
+    return _client
 
 
 def extract_information(context):
@@ -299,7 +314,7 @@ Return only the requested structured output.
 
     for attempt in range(max_retries):
         try:
-            response = client.models.generate_content(
+            response = get_gemini_client().models.generate_content(
                 model="gemini-3.1-flash-lite",
                 contents=prompt,
                 config={
@@ -629,15 +644,36 @@ CONVERSATIONS:
 {all_conversations}
 """
 
-    response = client.models.generate_content(
-        model="gemini-3.1-flash-lite",
-        contents=prompt,
-        config={
-            "response_mime_type": "application/json",
-            "response_schema": BatchExtractionResult,
-        },
-    )
+    client = get_gemini_client()
+    max_retries = 3
+    last_error = None
 
-    return BatchExtractionResult.model_validate_json(
-        response.text
-    )
+    for model_name in AVAILABLE_MODELS:
+        for attempt in range(max_retries):
+            try:
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config={
+                        "response_mime_type": "application/json",
+                        "response_schema": BatchExtractionResult,
+                    },
+                )
+                return BatchExtractionResult.model_validate_json(response.text)
+            except Exception as error:
+                last_error = error
+                err_str = str(error)
+                if "404" in err_str or "NOT_FOUND" in err_str:
+                    # Model not available, try next model in AVAILABLE_MODELS
+                    break
+                if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str:
+                    wait = 2 ** attempt * 2 + 1
+                    print(f"Rate limited on attempt {attempt+1}. Retrying in {wait}s...")
+                    time.sleep(wait)
+                    continue
+                if attempt < max_retries - 1:
+                    time.sleep(2 ** attempt)
+                    continue
+                break
+
+    raise RuntimeError(f"All Gemini models failed: {last_error}") from last_error

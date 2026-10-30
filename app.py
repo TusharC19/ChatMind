@@ -166,19 +166,15 @@ def deduplicate_actions(actions_df):
 
 def generate_grounded_answer(search_results):
     """
-    Generate a simple answer from the highest-ranked
-    AI-supported search result.
-
-    No additional LLM/API call is used.
+    Generate a grounded conversational answer from search results.
+    Uses AI extraction insights when available, or extracts direct evidence from chat.
     """
-
     if not search_results:
         return None
 
+    # First pass: check for structured AI results
     for result in search_results:
-
         ai_result = result.get("ai_result")
-
         if ai_result is None:
             continue
 
@@ -188,81 +184,33 @@ def generate_grounded_answer(search_results):
         evidence = ai_result.get("evidence")
 
         if result_type == "deadline":
-
             if task and deadline:
-                answer = (
-                    f"You need to **{task}** "
-                    f"**{deadline}**."
-                )
-
+                answer = f"You need to **{task}** by **{deadline}**."
             elif deadline:
-                answer = (
-                    f"The relevant deadline is "
-                    f"**{deadline}**."
-                )
-
+                answer = f"The relevant deadline is **{deadline}**."
             else:
-                answer = (
-                    "A deadline was found in the conversation."
-                )
-
-            return {
-                "answer": answer,
-                "result": result,
-                "evidence": evidence
-            }
+                answer = "A deadline was found in the conversation."
+            return {"answer": answer, "result": result, "evidence": evidence}
 
         if result_type == "task":
-
-            if task:
-                answer = (
-                    f"The conversation indicates that "
-                    f"you need to **{task}**."
-                )
-            else:
-                answer = (
-                    "A task was identified in the conversation."
-                )
-
-            return {
-                "answer": answer,
-                "result": result,
-                "evidence": evidence
-            }
+            answer = f"The conversation indicates that you need to **{task}**." if task else "A task was identified in the conversation."
+            return {"answer": answer, "result": result, "evidence": evidence}
 
         if result_type == "request":
-
-            if task:
-                answer = (
-                    f"The conversation contains a request "
-                    f"related to **{task}**."
-                )
-            else:
-                answer = (
-                    "A request related to your question "
-                    "was found."
-                )
-
-            return {
-                "answer": answer,
-                "result": result,
-                "evidence": evidence
-            }
+            answer = f"There is a request related to **{task}**." if task else "A request was found in the conversation."
+            return {"answer": answer, "result": result, "evidence": evidence}
 
         if result_type == "decision":
+            answer = f"A decision was agreed upon: **{task}**." if task else "A decision was found in the conversation."
+            return {"answer": answer, "result": result, "evidence": evidence}
 
-            answer = (
-                "A decision related to your question "
-                "was found in the conversation."
-            )
-
-            return {
-                "answer": answer,
-                "result": result,
-                "evidence": evidence
-            }
-
-    return None
+    # Second pass: direct grounded quotation from top semantic match
+    top_match = search_results[0]
+    user = top_match.get("user", "Participant")
+    msg = top_match.get("message", "")
+    date = top_match.get("date", "")
+    answer = f"Based on discussion from **{user}** ({date}):\n\n> \"{msg}\""
+    return {"answer": answer, "result": top_match, "evidence": msg}
 
 
 # ==================================================
@@ -370,274 +318,416 @@ if uploaded_file is not None:
 
     if st.session_state.show_analysis:
 
-        # ==============================================
-        # TOP STATISTICS
-        # ==============================================
+        # ==================================================
+        # INTERACTIVE CHAT ANALYTICS DASHBOARD
+        # ==================================================
+        st.header("Chat Analytics Dashboard")
+        st.caption(f"Analyzing messages for: **{selected_user}**")
 
-        num_messages, words, num_media_messages, num_links = (
-            helper.fetch_stats(
-                selected_user,
-                df
-            )
-        )
+        # Global interactive date filter
+        min_date = df["only_date"].min()
+        max_date = df["only_date"].max()
 
-        st.title("Top Statistics")
-
-        col1, col2, col3, col4 = st.columns(4)
-
-        with col1:
-            st.header("Total Messages")
-            st.title(num_messages)
-
-        with col2:
-            st.header("Total Words")
-            st.title(words)
-
-        with col3:
-            st.header("Media Shared")
-            st.title(num_media_messages)
-
-        with col4:
-            st.header("Links Shared")
-            st.title(num_links)
-
-
-        # ==============================================
-        # MONTHLY TIMELINE
-        # ==============================================
-
-        st.title("Monthly TimeLine")
-
-        timeline = helper.monthly_timeline(
-            selected_user,
-            df
-        )
-
-        fig, ax = plt.subplots()
-
-        ax.plot(
-            timeline["time"],
-            timeline["message"]
-        )
-
-        plt.xticks(rotation="vertical")
-
-        st.pyplot(fig)
-
-
-        # ==============================================
-        # DAILY TIMELINE
-        # ==============================================
-
-        st.title("Daily Timeline")
-
-        daily_timeline = helper.daily_timeline(
-            selected_user,
-            df
-        )
-
-        fig, ax = plt.subplots()
-
-        ax.plot(
-            daily_timeline["only_date"],
-            daily_timeline["message"],
-            color="black"
-        )
-
-        plt.xticks(rotation="vertical")
-
-        st.pyplot(fig)
-
-
-        # ==============================================
-        # ACTIVITY MAP
-        # ==============================================
-
-        st.title("Activity Map")
-
-        col1, col2 = st.columns(2)
-
-        with col1:
-
-            st.header("Most busy day")
-
-            busy_day = helper.week_activity_map(
-                selected_user,
-                df
+        filter_col1, filter_col2 = st.columns([2, 1], vertical_alignment="bottom")
+        with filter_col1:
+            date_range = st.date_input(
+                "Filter date range",
+                value=(min_date, max_date),
+                min_value=min_date,
+                max_value=max_date,
+                key="analytics_date_filter"
             )
 
-            fig, ax = plt.subplots()
+        with filter_col2:
+            reset_dates = st.button("Reset date filter", key="reset_analytics_dates")
+            if reset_dates:
+                date_range = (min_date, max_date)
 
-            ax.bar(
-                busy_day.index,
-                busy_day.values,
-                color="purple"
-            )
+        # Apply date filtering
+        if isinstance(date_range, (tuple, list)) and len(date_range) == 2:
+            start_date, end_date = date_range
+            active_df = helper.filter_by_date_range(df, start_date, end_date)
+        else:
+            active_df = df
 
-            plt.xticks(rotation="vertical")
+        if active_df.empty:
+            st.warning("No messages found in the selected date range.")
+        else:
+            # Interactive tabbed interface
+            (
+                tab_overview,
+                tab_trends,
+                tab_activity,
+                tab_words,
+                tab_emojis,
+                tab_search,
+            ) = st.tabs([
+                "Overview",
+                "Trends & Timelines",
+                "Activity Patterns",
+                "Words & Cloud",
+                "Emojis & Participants",
+                "Message Search",
+            ])
 
-            st.pyplot(fig)
+            # --------------------------------------------------
+            # TAB 1: OVERVIEW & KEY METRICS
+            # --------------------------------------------------
+            with tab_overview:
+                detailed_stats = helper.fetch_detailed_stats(selected_user, active_df)
 
+                # Responsive KPI Cards
+                kpi_col1, kpi_col2, kpi_col3, kpi_col4 = st.columns(4)
 
-        with col2:
+                with kpi_col1:
+                    with st.container(border=True):
+                        st.metric(
+                            "Total Messages",
+                            f"{detailed_stats['num_messages']:,}",
+                            help="Total number of messages sent in this scope"
+                        )
+                        st.caption(f"⚡ ~{detailed_stats['avg_msgs_per_day']} msgs / active day")
 
-            st.header("Most busy month")
+                with kpi_col2:
+                    with st.container(border=True):
+                        st.metric(
+                            "Total Words",
+                            f"{detailed_stats['total_words']:,}",
+                            help="Total word count across all text messages"
+                        )
+                        st.caption(f"📝 ~{detailed_stats['avg_words_per_msg']} words / message")
 
-            busy_month = helper.month_activity_map(
-                selected_user,
-                df
-            )
+                with kpi_col3:
+                    with st.container(border=True):
+                        st.metric(
+                            "Media Shared",
+                            f"{detailed_stats['num_media']:,}",
+                            help="Photos, videos, and media files shared"
+                        )
+                        st.caption(f"🔗 {detailed_stats['num_links']} links shared")
 
-            fig, ax = plt.subplots()
+                with kpi_col4:
+                    with st.container(border=True):
+                        st.metric(
+                            "Active Days",
+                            f"{detailed_stats['active_days']:,}",
+                            help="Unique calendar days with conversation activity"
+                        )
+                        st.caption(f"📅 Busiest: {detailed_stats['busiest_date']}")
 
-            ax.bar(
-                busy_month.index,
-                busy_month.values,
-                color="orange"
-            )
+                # Highlights Summary Card
+                with st.container(border=True):
+                    st.markdown("**Conversation Highlights & Velocity**")
+                    hl_col1, hl_col2, hl_col3, hl_col4 = st.columns(4)
 
-            plt.xticks(rotation="vertical")
+                    with hl_col1:
+                        st.markdown(f"🏆 **Peak Date:** {detailed_stats['busiest_date']}")
+                        st.caption(f"{detailed_stats['busiest_date_count']} messages on this day")
 
-            st.pyplot(fig)
+                    with hl_col2:
+                        st.markdown(f"⏰ **Peak Hour:** {detailed_stats['busiest_period']}")
+                        st.caption(f"{detailed_stats['busiest_period_count']} messages in this window")
 
+                    with hl_col3:
+                        st.markdown(f"🔥 **Streak:** {detailed_stats['longest_streak']} Days")
+                        st.caption(f"Active streak: {detailed_stats['current_streak']} days")
 
-        # ==============================================
-        # WEEKLY ACTIVITY MAP
-        # ==============================================
+                    with hl_col4:
+                        med_resp = detailed_stats['median_response_mins']
+                        st.markdown(f"⚡ **Median Reply:** {med_resp}m" if med_resp > 0 else "⚡ **Reply:** Fast")
+                        links_c = detailed_stats['num_links']
+                        media_c = detailed_stats['num_media']
+                        st.caption(f"{media_c} media & {links_c} links shared")
 
-        st.title("Weekly Activity Map")
+                # Conversational Tone & Mood Card
+                with st.container(border=True):
+                    st.markdown("**Conversational Mood & Tone Distribution**")
+                    sentiment_df = helper.analyze_chat_sentiment(active_df, selected_user)
+                    if not sentiment_df.empty:
+                        sent_chart = helper.build_sentiment_chart(sentiment_df)
+                        if sent_chart is not None:
+                            st.altair_chart(sent_chart, width="stretch")
+                    else:
+                        st.caption("Not enough text data to determine conversation tone.")
 
-        user_heatmap = helper.activity_heatmap(
-            selected_user,
-            df
-        )
-
-        fig, ax = plt.subplots()
-
-        sns.heatmap(user_heatmap)
-
-        st.pyplot(fig)
-
-
-        # ==============================================
-        # MOST BUSY USERS
-        # ==============================================
-
-        if selected_user == "Overall":
-
-            st.title("Most Busy Users")
-
-            x, new_df = helper.fetch_most_busy_users(df)
-
-            fig, ax = plt.subplots()
-
-            col1, col2 = st.columns(2)
-
-            with col1:
-
-                ax.bar(
-                    x.index,
-                    x.values,
-                    color="red"
+            # --------------------------------------------------
+            # TAB 2: TRENDS & TIMELINES
+            # --------------------------------------------------
+            with tab_trends:
+                timeline_mode = st.segmented_control(
+                    "Select timeline view",
+                    options=["Monthly Timeline", "Daily Timeline"],
+                    default="Monthly Timeline",
+                    key="timeline_view_mode"
                 )
 
-                plt.xticks(rotation="vertical")
+                if timeline_mode == "Monthly Timeline":
+                    st.subheader("Monthly Conversation Volume")
+                    timeline_df = helper.monthly_timeline(selected_user, active_df)
+                    if not timeline_df.empty:
+                        timeline_chart = helper.build_timeline_chart(timeline_df, is_daily=False, color="#4F46E5")
+                        if timeline_chart is not None:
+                            st.altair_chart(timeline_chart, width="stretch")
+                        else:
+                            st.info("No timeline data to display.")
+                    else:
+                        st.info("No monthly timeline data available.")
 
-                st.pyplot(fig)
+                else:
+                    st.subheader("Daily Message Activity")
+                    daily_df = helper.daily_timeline(selected_user, active_df)
+                    if not daily_df.empty:
+                        daily_chart = helper.build_timeline_chart(daily_df, is_daily=True, color="#06B6D4")
+                        if daily_chart is not None:
+                            st.altair_chart(daily_chart, width="stretch")
+                        else:
+                            st.info("No daily data to display.")
+                    else:
+                        st.info("No daily timeline data available.")
 
-            with col2:
+            # --------------------------------------------------
+            # TAB 3: ACTIVITY PATTERNS & HEATMAP
+            # --------------------------------------------------
+            with tab_activity:
+                act_col1, act_col2 = st.columns(2)
 
-                st.dataframe(new_df)
+                with act_col1:
+                    with st.container(border=True):
+                        st.markdown("**Busiest Days of the Week**")
+                        busy_day = helper.week_activity_map(selected_user, active_df)
+                        chart_day = helper.build_activity_bar_chart(
+                            busy_day,
+                            x_label="Day of Week",
+                            color="#8B5CF6"
+                        )
+                        if chart_day is not None:
+                            st.altair_chart(chart_day, width="stretch")
+                        else:
+                            st.info("No day activity data available.")
 
+                with act_col2:
+                    with st.container(border=True):
+                        st.markdown("**Busiest Months of the Year**")
+                        busy_month = helper.month_activity_map(selected_user, active_df)
+                        chart_month = helper.build_activity_bar_chart(
+                            busy_month,
+                            x_label="Month",
+                            color="#F59E0B"
+                        )
+                        if chart_month is not None:
+                            st.altair_chart(chart_month, width="stretch")
+                        else:
+                            st.info("No month activity data available.")
 
-        # ==============================================
-        # WORD CLOUD
-        # ==============================================
+                with st.container(border=True):
+                    st.markdown("**Hourly Heatmap (Day of Week vs Time of Day)**")
+                    st.caption("Hover over any cell to see the exact message count for that hour.")
+                    heatmap_df = helper.activity_heatmap(selected_user, active_df)
+                    heatmap_chart = helper.build_heatmap_chart(heatmap_df)
+                    if heatmap_chart is not None:
+                        st.altair_chart(heatmap_chart, width="stretch")
+                    else:
+                        st.info("No hourly heatmap data available.")
 
-        st.title("Wordcloud")
+            # --------------------------------------------------
+            # TAB 4: VOCABULARY & WORD CLOUD
+            # --------------------------------------------------
+            with tab_words:
+                words_col1, words_col2 = st.columns([1, 1])
 
-        df_wc = helper.create_wordcloud(
-            selected_user,
-            df
-        )
+                with words_col1:
+                    with st.container(border=True):
+                        st.markdown("**Interactive Word Cloud**")
+                        wc_bg = st.segmented_control(
+                            "Background",
+                            options=["White", "Dark"],
+                            default="White",
+                            key="wc_bg_select"
+                        )
+                        bg_color = "black" if wc_bg == "Dark" else "white"
 
-        fig, ax = plt.subplots()
+                        df_wc = helper.create_wordcloud(
+                            selected_user,
+                            active_df,
+                            background_color=bg_color
+                        )
 
-        ax.imshow(df_wc)
+                        if df_wc is not None:
+                            st.image(df_wc.to_array(), width="stretch")
+                        else:
+                            st.info("Not enough words to generate word cloud.")
 
-        ax.axis("off")
+                with words_col2:
+                    with st.container(border=True):
+                        st.markdown("**Most Common Words**")
+                        top_words_count = st.slider(
+                            "Number of words to display",
+                            min_value=5,
+                            max_value=40,
+                            value=15,
+                            step=5,
+                            key="top_words_slider"
+                        )
 
-        st.pyplot(fig)
+                        custom_ignore_raw = st.text_input(
+                            "Exclude specific words (comma-separated)",
+                            placeholder="e.g. ok, haha, bro",
+                            key="custom_ignore_words"
+                        )
+                        custom_stops = [
+                            w.strip().lower()
+                            for w in custom_ignore_raw.split(",")
+                            if w.strip()
+                        ] if custom_ignore_raw else None
 
+                        most_common_df = helper.most_common_words(
+                            selected_user,
+                            active_df,
+                            top_n=top_words_count,
+                            extra_stopwords=custom_stops
+                        )
 
-        # ==============================================
-        # MOST COMMON WORDS
-        # ==============================================
+                        if not most_common_df.empty:
+                            words_chart = helper.build_common_words_chart(
+                                most_common_df,
+                                top_n=top_words_count,
+                                color="#10B981"
+                            )
+                            if words_chart is not None:
+                                st.altair_chart(words_chart, width="stretch")
 
-        most_common_df = helper.most_common_words(
-            selected_user,
-            df
-        )
+                            with st.expander("View words table"):
+                                st.dataframe(
+                                    most_common_df[["word", "count"]],
+                                    hide_index=True,
+                                    column_config={
+                                        "word": st.column_config.TextColumn("Word"),
+                                        "count": st.column_config.NumberColumn("Occurrences")
+                                    }
+                                )
+                        else:
+                            st.info("No common words found.")
 
-        fig, ax = plt.subplots()
+            # --------------------------------------------------
+            # TAB 5: EMOJIS & PARTICIPANTS
+            # --------------------------------------------------
+            with tab_emojis:
+                part_col1, part_col2 = st.columns(2)
 
-        ax.barh(
-            most_common_df[0],
-            most_common_df[1],
-            color="green"
-        )
+                with part_col1:
+                    with st.container(border=True):
+                        st.markdown("**Top Emojis Used**")
+                        emoji_df = helper.emoji_helper(selected_user, active_df)
 
-        plt.xticks(rotation="vertical")
+                        if not emoji_df.empty:
+                            emoji_chart = helper.build_emoji_chart(
+                                emoji_df,
+                                top_n=10,
+                                color="#EC4899"
+                            )
+                            if emoji_chart is not None:
+                                st.altair_chart(emoji_chart, width="stretch")
 
-        st.title("Most Common Words")
+                            with st.expander("View emoji table"):
+                                st.dataframe(
+                                    emoji_df[["emoji", "count", "percent"]].head(20),
+                                    hide_index=True,
+                                    column_config={
+                                        "emoji": st.column_config.TextColumn("Emoji"),
+                                        "count": st.column_config.NumberColumn("Count"),
+                                        "percent": st.column_config.NumberColumn("Share (%)", format="%.1f%%")
+                                    }
+                                )
+                        else:
+                            st.info("No emojis detected in this chat.")
 
-        st.pyplot(fig)
+                with part_col2:
+                    with st.container(border=True):
+                        st.markdown("**Participant Contribution**")
+                        if selected_user == "Overall":
+                            _, user_perc_df = helper.fetch_most_busy_users(active_df, top_n=10)
+                            if not user_perc_df.empty:
+                                busy_chart = helper.build_busy_users_chart(
+                                    user_perc_df,
+                                    top_n=10,
+                                    color="#6366F1"
+                                )
+                                if busy_chart is not None:
+                                    st.altair_chart(busy_chart, width="stretch")
 
+                                with st.expander("View participants table"):
+                                    st.dataframe(
+                                        user_perc_df[["name", "messages", "percent"]],
+                                        hide_index=True,
+                                        column_config={
+                                            "name": st.column_config.TextColumn("User"),
+                                            "messages": st.column_config.NumberColumn("Messages"),
+                                            "percent": st.column_config.NumberColumn("Share (%)", format="%.1f%%")
+                                        }
+                                    )
+                            else:
+                                st.info("No participant data available.")
+                        else:
+                            st.info(f"Viewing individual analytics for **{selected_user}**.")
+                            user_msgs = len(active_df[active_df["user"] == selected_user])
+                            total_non_notif = len(active_df[active_df["user"] != helper.GROUP_NOTIFICATION])
+                            user_share = round((user_msgs / total_non_notif * 100), 1) if total_non_notif > 0 else 0
+                            st.metric("Contribution to Chat", f"{user_share}%", f"{user_msgs} messages")
 
-        # ==============================================
-        # EMOJI ANALYSIS
-        # ==============================================
+                # Response Time Leaderboard
+                with st.container(border=True):
+                    st.markdown("**Response Speed Leaderboard (Who Replies Fastest?)**")
+                    resp_df = helper.calculate_response_times(active_df)
+                    if not resp_df.empty:
+                        resp_chart = helper.build_response_time_chart(resp_df)
+                        if resp_chart is not None:
+                            st.altair_chart(resp_chart, width="stretch")
+                        with st.expander("View response times table"):
+                            st.dataframe(
+                                resp_df[["user", "median_response_mins", "avg_response_mins", "replies_count"]],
+                                hide_index=True,
+                                column_config={
+                                    "user": st.column_config.TextColumn("Participant"),
+                                    "median_response_mins": st.column_config.NumberColumn("Median (mins)", format="%.1f min"),
+                                    "avg_response_mins": st.column_config.NumberColumn("Average (mins)", format="%.1f min"),
+                                    "replies_count": st.column_config.NumberColumn("Total Replies")
+                                }
+                            )
+                    else:
+                        st.caption("Not enough alternating message turns to calculate response speed.")
 
-        emoji_df = helper.emoji_helper(
-            selected_user,
-            df
-        )
+            # --------------------------------------------------
+            # TAB 6: INTERACTIVE MESSAGE EXPLORER
+            # --------------------------------------------------
+            with tab_search:
+                with st.container(border=True):
+                    st.markdown("**Explore and Search Conversation**")
+                    search_query = st.text_input(
+                        "Search messages by keyword or phrase",
+                        placeholder="Type to search (e.g. deadline, meet, assignment, party)...",
+                        key="chat_msg_search"
+                    )
 
-        st.title("Emoji Analysis")
+                    search_results = helper.search_chat_messages(
+                        active_df,
+                        query=search_query,
+                        selected_user=selected_user
+                    )
 
-        col1, col2 = st.columns(2)
+                    st.caption(f"Showing **{len(search_results)}** matching messages")
 
-        with col1:
-
-            st.dataframe(emoji_df)
-
-        with col2:
-
-            if (
-                emoji_df is not None
-                and not emoji_df.empty
-            ):
-
-                fig, ax = plt.subplots()
-
-                top_emojis = emoji_df.head()
-
-                ax.pie(
-                    top_emojis[1],
-                    labels=top_emojis[0],
-                    autopct="%1.1f%%",
-                    startangle=90
-                )
-
-                ax.axis("equal")
-
-                st.pyplot(fig)
-
-            else:
-
-                st.write(
-                    "No emojis found in chat."
-                )
+                    if not search_results.empty:
+                        st.dataframe(
+                            search_results[["date", "user", "message"]],
+                            hide_index=True,
+                            column_config={
+                                "date": st.column_config.DatetimeColumn("Timestamp", format="D MMM YYYY, h:mm a"),
+                                "user": st.column_config.TextColumn("Sender", width="medium"),
+                                "message": st.column_config.TextColumn("Message")
+                            }
+                        )
+                    else:
+                        st.info("No messages matched your query.")
 
 
         # ==================================================
@@ -656,63 +746,40 @@ if uploaded_file is not None:
         # AI ANALYSIS BUTTON
         # ==============================================
 
-        if st.button(
-            "🔍 Analyze Conversation with AI"
-        ):
+        if st.button("🔍 Analyze Conversation with AI", key="run_ai_analysis_btn"):
+            progress_bar = st.progress(0.0)
+            status_msg = st.empty()
+            status_msg.info("Starting AI conversation analysis... Preparing candidate messages.")
 
-            with st.spinner(
-                "Analyzing conversation... "
-                "This may take a moment."
-            ):
+            def on_progress(batch_idx, total_batches, msg_ids):
+                pct = float(batch_idx) / float(max(total_batches, 1))
+                progress_bar.progress(min(pct, 1.0))
+                status_msg.text(f"Analyzing batch {batch_idx}/{total_batches} (Message IDs: {msg_ids})...")
 
-                try:
+            try:
+                ai_results = analyze_chat(
+                    df,
+                    window=2,
+                    batch_size=5,
+                    delay=1,
+                    progress_callback=on_progress
+                )
+                progress_bar.progress(1.0)
+                status_msg.empty()
+                st.session_state.ai_results = ai_results
 
-                    # ----------------------------------
-                    # Run AI analysis
-                    # ----------------------------------
+                # Sync with semantic search index
+                if st.session_state.semantic_search is None:
+                    ss = SemanticSearch()
+                    ss.build_index(df, ai_results=ai_results)
+                    st.session_state.semantic_search = ss
+                else:
+                    st.session_state.semantic_search.attach_ai_results(ai_results)
 
-                    ai_results = analyze_chat(
-                        df,
-                        window=2,
-                        batch_size=5,
-                        delay=1
-                    )
-
-                    st.session_state.ai_results = (
-                        ai_results
-                    )
-
-
-                    # ----------------------------------
-                    # Build semantic search index
-                    # ----------------------------------
-
-                    with st.spinner(
-                        "Building conversation search index..."
-                    ):
-
-                        semantic_search = SemanticSearch()
-
-                        semantic_search.build_index(
-                            df,
-                            ai_results=ai_results
-                        )
-
-                        st.session_state.semantic_search = (
-                            semantic_search
-                        )
-
-
-                    st.success(
-                        f"Analysis complete! "
-                        f"{len(ai_results)} messages analyzed."
-                    )
-
-                except Exception as error:
-
-                    st.error(
-                        f"AI analysis failed: {error}"
-                    )
+                st.success(f"Analysis complete! {len(ai_results)} messages extracted and indexed.")
+            except Exception as error:
+                status_msg.empty()
+                st.error(f"AI analysis failed: {error}")
 
 
         # ==============================================
@@ -834,7 +901,19 @@ if uploaded_file is not None:
             # ACTION DASHBOARD
             # ==================================================
 
-            st.subheader("🎯 Action Dashboard")
+            dash_header_col1, dash_header_col2 = st.columns([3, 1], vertical_alignment="bottom")
+            with dash_header_col1:
+                st.subheader("🎯 Action & Accountability Center")
+            with dash_header_col2:
+                if not actionable_results.empty:
+                    csv_bytes = actionable_results.to_csv(index=False).encode("utf-8")
+                    st.download_button(
+                        "📥 Export Actions (CSV)",
+                        data=csv_bytes,
+                        file_name="chatmind_actions.csv",
+                        mime="text/csv",
+                        key="download_actions_csv"
+                    )
 
             if len(actionable_results) < len(ai_results):
                 st.caption(
@@ -844,264 +923,281 @@ if uploaded_file is not None:
                 )
 
             st.write(
-                "Important tasks, requests, deadlines, "
-                "and decisions identified from your conversation."
+                "Track tasks, deadlines, unanswered questions, "
+                "and generate handover summaries from your conversation."
             )
 
+            if "action_status_dict" not in st.session_state:
+                st.session_state.action_status_dict = {}
+            if "resolved_questions_dict" not in st.session_state:
+                st.session_state.resolved_questions_dict = {}
 
-            # ==============================================
-            # FILTERS
-            # ==============================================
+            act_tab_tasks, act_tab_questions, act_tab_digest = st.tabs([
+                "🎯 Tasks & Deadlines",
+                "❓ Unanswered Questions",
+                "📋 Executive Handover Digest"
+            ])
 
-            filter_col1, filter_col2 = st.columns(2)
+            @st.fragment
+            def render_interactive_action_board(actions_data, full_chat_df, user_scope):
+                if actions_data.empty:
+                    st.info("No actionable tasks or deadlines found.")
+                    return
 
-            with filter_col1:
-
-                action_type = st.selectbox(
-                    "Filter by type",
-                    [
-                        "All",
-                        "Tasks",
-                        "Requests",
-                        "Deadlines",
-                        "Decisions"
-                    ],
-                    key="action_type_filter"
+                total_items = len(actions_data)
+                completed_count = sum(
+                    1 for _, r in actions_data.iterrows()
+                    if st.session_state.action_status_dict.get(int(r["message_id"]), False)
                 )
 
-            with filter_col2:
+                # Interactive Progress Bar
+                progress_ratio = completed_count / max(total_items, 1)
+                st.markdown(f"**Task Completion Progress:** {completed_count}/{total_items} items done ({int(progress_ratio*100)}%)")
+                st.progress(progress_ratio)
 
-                priority_filter = st.selectbox(
-                    "Filter by priority",
-                    [
-                        "All",
-                        "High",
-                        "Medium",
-                        "Low"
-                    ],
-                    key="priority_filter"
+                # View Filter Tabs
+                if user_scope != "Overall":
+                    view_mode = st.segmented_control(
+                        "Scope",
+                        options=["All Actions", f"My To-Dos ({user_scope})", "Waiting on Others", "Completed"],
+                        default="All Actions",
+                        key="action_scope_segmented"
+                    )
+                else:
+                    view_mode = st.segmented_control(
+                        "Scope",
+                        options=["All Actions", "High Priority", "Deadlines", "Tasks", "Requests", "Completed"],
+                        default="All Actions",
+                        key="action_scope_segmented"
+                    )
+
+                # Filter items based on selected scope
+                display_items = []
+                for _, row in actions_data.iterrows():
+                    m_id = int(row["message_id"])
+                    is_done = st.session_state.action_status_dict.get(m_id, False)
+                    row_user = str(row.get("user", "")).strip()
+                    row_type = str(row.get("type", "")).strip().lower()
+                    row_priority = str(row.get("priority", "")).strip().lower()
+
+                    # Tag responsibility
+                    if user_scope != "Overall":
+                        if row_type == "task" and row_user == user_scope:
+                            resp_tag = "🎯 My Commitment"
+                        elif row_type == "request" and row_user != user_scope:
+                            resp_tag = "📥 Requested from Me"
+                        elif row_type == "request" and row_user == user_scope:
+                            resp_tag = "⏳ Waiting on Others"
+                        else:
+                            resp_tag = "📌 Shared / General"
+                    else:
+                        resp_tag = f"👤 {row_user}"
+
+                    # Scope filtering
+                    if view_mode == "Completed":
+                        if not is_done:
+                            continue
+                    else:
+                        if is_done and view_mode != "All Actions":
+                            continue
+                        if user_scope != "Overall":
+                            if "My To-Dos" in str(view_mode) and resp_tag not in ["🎯 My Commitment", "📥 Requested from Me"]:
+                                continue
+                            if view_mode == "Waiting on Others" and resp_tag != "⏳ Waiting on Others":
+                                continue
+                        else:
+                            if view_mode == "High Priority" and row_priority != "high":
+                                continue
+                            if view_mode == "Deadlines" and row_type != "deadline":
+                                continue
+                            if view_mode == "Tasks" and row_type != "task":
+                                continue
+                            if view_mode == "Requests" and row_type != "request":
+                                continue
+
+                    display_items.append((row, m_id, is_done, resp_tag))
+
+                if not display_items:
+                    st.info(f"No items match the '{view_mode}' filter.")
+                    return
+
+                for row, m_id, is_done, resp_tag in display_items:
+                    task_title = row.get("task") or row.get("message")
+                    deadline = row.get("deadline") or "Not specified"
+                    priority = str(row.get("priority", "medium")).capitalize()
+                    evidence = row.get("evidence") or ""
+
+                    with st.container(border=True):
+                        card_col1, card_col2 = st.columns([3, 1], vertical_alignment="top")
+
+                        with card_col1:
+                            checked = st.checkbox(
+                                f"**{task_title}**" if not is_done else f"~~{task_title}~~",
+                                value=is_done,
+                                key=f"task_chk_{m_id}"
+                            )
+                            if checked != is_done:
+                                st.session_state.action_status_dict[m_id] = checked
+                                st.rerun(scope="fragment")
+
+                            p_color = "red" if priority.lower() == "high" else ("orange" if priority.lower() == "medium" else "blue")
+                            st.markdown(
+                                f":{p_color}-badge[{priority}]  "
+                                f":gray-badge[{row.get('type', 'Action').capitalize()}]  "
+                                f":violet-badge[{resp_tag}]  "
+                                f"⏱️ **Due:** {deadline}"
+                            )
+
+                        with card_col2:
+                            cal_data = helper.create_calendar_entry(
+                                title=task_title,
+                                deadline_str=deadline,
+                                base_date=row.get("date"),
+                                evidence=evidence,
+                                user=row.get("user")
+                            )
+                            st.link_button("📅 Google Cal", cal_data["gcal_url"])
+                            st.download_button(
+                                "💾 Save .ics",
+                                data=cal_data["ics_content"],
+                                file_name=f"task_{m_id}.ics",
+                                mime="text/calendar",
+                                key=f"ics_btn_{m_id}"
+                            )
+
+                        with st.expander(f"🔎 Source Context (Message {m_id})"):
+                            show_action_source(full_chat_df, row)
+
+            @st.fragment
+            def render_interactive_questions_board(full_chat_df, user_scope):
+                q_df = helper.detect_unanswered_questions(full_chat_df, user_scope)
+                if q_df.empty:
+                    st.info("No questions or inquiries detected in this conversation scope.")
+                    return
+
+                total_q = len(q_df)
+                unanswered_count = sum(
+                    1 for _, r in q_df.iterrows()
+                    if not r["is_answered"] and not st.session_state.resolved_questions_dict.get(int(r["message_id"]), False)
                 )
 
-
-            # ==============================================
-            # APPLY FILTERS
-            # ==============================================
-
-            dashboard_df = actionable_results.copy()
-
-            type_mapping = {
-                "Tasks": "task",
-                "Requests": "request",
-                "Deadlines": "deadline",
-                "Decisions": "decision"
-            }
-
-            if action_type != "All":
-
-                dashboard_df = dashboard_df[
-                    dashboard_df["type"]
-                    == type_mapping[action_type]
-                ]
-
-            if priority_filter != "All":
-
-                dashboard_df = dashboard_df[
-                    dashboard_df["priority"].fillna("").str.lower()
-                    == priority_filter.lower()
-                ]
-
-
-            # ==============================================
-            # HIGH PRIORITY
-            # ==============================================
-
-            high_priority = dashboard_df[
-                dashboard_df["priority"].fillna("").str.lower()
-                == "high"
-            ].copy()
-
-            if not high_priority.empty:
-
-                st.markdown("### 🔴 High Priority")
-
-                for _, row in high_priority.iterrows():
-
-                    task_text = row["task"]
-
-                    if (
-                        task_text is None
-                        or pd.isna(task_text)
-                    ):
-                        task_text = row["message"]
-
-                    deadline = row["deadline"]
-
-                    if (
-                        deadline is None
-                        or pd.isna(deadline)
-                    ):
-                        deadline = "Not specified"
-
-                    st.warning(
-                        f"**{task_text}**\n\n"
-                        f"Type: {row['type']}  |  "
-                        f"Deadline: {deadline}  |  "
-                        f"Confidence: {row['confidence']}"
-                    )
-
-                    with st.expander(
-                        f"🔎 View source — Message {int(row['message_id'])}"
-                    ):
-                        show_action_source(df, row)
-
-            # High-priority actions have already been displayed above.
-            # Exclude them from the category sections so one action
-            # appears only once in the dashboard.
-            high_priority_ids = set(
-                high_priority["message_id"].tolist()
-            )
-
-            remaining_df = dashboard_df[
-                ~dashboard_df["message_id"].isin(high_priority_ids)
-            ].copy()
-
-
-            # ==============================================
-            # DEADLINES
-            # ==============================================
-
-            deadline_df = remaining_df[
-                remaining_df["type"] == "deadline"
-            ]
-
-            if not deadline_df.empty:
-
-                st.markdown("### 📅 Deadlines")
-
-                for _, row in deadline_df.iterrows():
-
-                    task_text = row["task"]
-
-                    if (
-                        task_text is None
-                        or pd.isna(task_text)
-                    ):
-                        task_text = "Deadline mentioned"
-
-                    deadline = row["deadline"]
-
-                    if (
-                        deadline is None
-                        or pd.isna(deadline)
-                    ):
-                        deadline = "Date not specified"
-
-                    st.write(
-                        f"📌 **{task_text}** → "
-                        f"**{deadline}**"
-                    )
-
-                    with st.expander(
-                        f"🔎 View source — Message {int(row['message_id'])}"
-                    ):
-                        show_action_source(df, row)
-
-
-            # ==============================================
-            # TASKS
-            # ==============================================
-
-            task_df = remaining_df[
-                remaining_df["type"] == "task"
-            ]
-
-            if not task_df.empty:
-
-                st.markdown("### ✅ Tasks")
-
-                for _, row in task_df.iterrows():
-
-                    task_text = row["task"]
-
-                    if (
-                        task_text is None
-                        or pd.isna(task_text)
-                    ):
-                        task_text = row["message"]
-
-                    st.write(
-                        f"• **{task_text}**"
-                    )
-
-                    with st.expander(
-                        f"🔎 View source — Message {int(row['message_id'])}"
-                    ):
-                        show_action_source(df, row)
-
-
-            # ==============================================
-            # REQUESTS
-            # ==============================================
-
-            request_df = remaining_df[
-                remaining_df["type"] == "request"
-            ]
-
-            if not request_df.empty:
-
-                st.markdown("### 🙋 Requests")
-
-                for _, row in request_df.iterrows():
-
-                    task_text = row["task"]
-
-                    if (
-                        task_text is None
-                        or pd.isna(task_text)
-                    ):
-                        task_text = row["message"]
-
-                    st.write(
-                        f"• **{task_text}**"
-                    )
-
-
-            # ==============================================
-            # DECISIONS
-            # ==============================================
-
-            decision_df = remaining_df[
-                remaining_df["type"] == "decision"
-            ]
-
-            if not decision_df.empty:
-
-                st.markdown("### 🤝 Decisions")
-
-                for _, row in decision_df.iterrows():
-
-                    task_text = row["task"]
-
-                    if (
-                        task_text is None
-                        or pd.isna(task_text)
-                    ):
-                        task_text = row["message"]
-
-                    st.write(
-                        f"• **{task_text}**"
-                    )
-
-
-            # ==============================================
-            # NO RESULTS
-            # ==============================================
-
-            if dashboard_df.empty:
-
-                st.info(
-                    "No items match the selected filters."
+                q_met1, q_met2, q_met3 = st.columns(3)
+                with q_met1:
+                    st.metric("Total Questions", total_q)
+                with q_met2:
+                    st.metric("Unanswered / Pending", unanswered_count, delta=f"-{unanswered_count}" if unanswered_count > 0 else "0", delta_color="inverse")
+                with q_met3:
+                    answered_items = q_df[q_df["is_answered"] & q_df["reply_gap_mins"].notna()]
+                    avg_wait = answered_items["reply_gap_mins"].median() if not answered_items.empty else 0
+                    st.metric("Median Reply Latency", f"{int(avg_wait)} mins" if avg_wait > 0 else "Instant")
+
+                q_filter = st.segmented_control(
+                    "Filter Questions",
+                    options=["Unanswered (Needs Attention)", "Slow Responses (> 1 hr)", "All Questions", "Resolved"],
+                    default="Unanswered (Needs Attention)",
+                    key="questions_filter_segmented"
                 )
+
+                display_qs = []
+                for _, row in q_df.iterrows():
+                    m_id = int(row["message_id"])
+                    is_user_resolved = st.session_state.resolved_questions_dict.get(m_id, False)
+                    is_unanswered = (not row["is_answered"]) and (not is_user_resolved)
+                    gap = row.get("reply_gap_mins") or 0.0
+
+                    if q_filter == "Unanswered (Needs Attention)":
+                        if not is_unanswered:
+                            continue
+                    elif q_filter == "Slow Responses (> 1 hr)":
+                        if not (row["is_answered"] and gap >= 60):
+                            continue
+                    elif q_filter == "Resolved":
+                        if not (row["is_answered"] or is_user_resolved):
+                            continue
+
+                    display_qs.append((row, m_id, is_user_resolved, is_unanswered))
+
+                if not display_qs:
+                    st.success(f"No questions currently matching the '{q_filter}' filter! Everything is up to date.")
+                    return
+
+                for row, m_id, is_user_resolved, is_unanswered in display_qs:
+                    with st.container(border=True):
+                        col_q, col_btn = st.columns([3, 1], vertical_alignment="top")
+                        with col_q:
+                            q_text = row["question"]
+                            asker = row["asker"]
+                            asked_date = row["asked_at"].strftime("%b %d, %H:%M") if hasattr(row["asked_at"], "strftime") else str(row["asked_at"])
+                            checked = st.checkbox(
+                                f"**{asker}:** \"{q_text}\"",
+                                value=(row["is_answered"] or is_user_resolved),
+                                key=f"q_chk_{m_id}",
+                                help="Tick to mark this question as addressed/resolved"
+                            )
+                            if checked != (row["is_answered"] or is_user_resolved):
+                                st.session_state.resolved_questions_dict[m_id] = checked
+                                st.rerun(scope="fragment")
+
+                            if is_unanswered:
+                                st.markdown(
+                                    f":red-badge[⚠️ Unanswered]  "
+                                    f":gray-badge[Asked {asked_date}]  "
+                                    f":orange-badge[Awaiting Reply]"
+                                )
+                            else:
+                                ans_by = row.get("answered_by") or "Resolved"
+                                gap_text = f"in {int(row['reply_gap_mins'])}m" if row.get("reply_gap_mins") else ""
+                                st.markdown(
+                                    f":green-badge[✅ Answered]  "
+                                    f":blue-badge[By: {ans_by} {gap_text}]  "
+                                    f":gray-badge[Asked {asked_date}]"
+                                )
+                                if row.get("response_msg"):
+                                    st.caption(f"💬 **Response:** _{row['response_msg']}_")
+
+                        with col_btn:
+                            with st.expander(f"🔎 Context (#{m_id})"):
+                                show_action_source(full_chat_df, row)
+
+            @st.fragment
+            def render_handover_digest(full_chat_df, actions_data, user_scope):
+                q_df = helper.detect_unanswered_questions(full_chat_df, user_scope)
+                digest_text = helper.generate_chat_digest(
+                    df=full_chat_df,
+                    actionable_df=actions_data,
+                    unanswered_df=q_df,
+                    action_status_dict=st.session_state.action_status_dict
+                )
+                st.markdown("**WhatsApp-Ready Handover Digest**")
+                st.caption("Live-updating summary with completion status and pending questions. Ready to copy and paste directly into WhatsApp or Slack.")
+                st.code(digest_text, language="markdown")
+
+                dig_col1, dig_col2 = st.columns(2)
+                with dig_col1:
+                    st.download_button(
+                        "📋 Download WhatsApp Digest (.txt)",
+                        data=digest_text,
+                        file_name="whatsapp_digest.txt",
+                        mime="text/plain",
+                        key="download_digest_txt"
+                    )
+                with dig_col2:
+                    st.download_button(
+                        "📄 Download Markdown Report (.md)",
+                        data=digest_text,
+                        file_name="chatmind_report.md",
+                        mime="text/markdown",
+                        key="download_digest_md"
+                    )
+
+            with act_tab_tasks:
+                render_interactive_action_board(actionable_results, df, selected_user)
+
+            with act_tab_questions:
+                render_interactive_questions_board(df, selected_user)
+
+            with act_tab_digest:
+                render_handover_digest(df, actionable_results, selected_user)
 
         # ==================================================
         # ASK YOUR CONVERSATION
@@ -1133,16 +1229,12 @@ if uploaded_file is not None:
                     "Please enter a question or search query."
                 )
 
-            elif (
-                st.session_state.semantic_search
-                is None
-            ):
-
-                st.warning(
-                    "Please analyze the conversation first."
-                )
-
             else:
+                if st.session_state.semantic_search is None:
+                    with st.spinner("Building conversation search index for instant queries..."):
+                        ss = SemanticSearch()
+                        ss.build_index(df, ai_results=st.session_state.ai_results)
+                        st.session_state.semantic_search = ss
 
                 with st.spinner(
                     "Searching conversation..."

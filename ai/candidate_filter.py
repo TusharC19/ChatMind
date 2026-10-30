@@ -2,46 +2,41 @@ import re
 
 
 # Strong action phrases.
-# Includes common English + Hinglish/WhatsApp expressions.
+# Includes common English + Hinglish/WhatsApp expressions with flexible spelling.
 ACTION_PATTERNS = [
-    r"\b(submit|complete|finish|prepare|create|make|update|fix|review|fill|solve|send|share)\b",
-
-    r"\b(bhar de|bhar do|bhej de|bhej do|bhej dena|send kar|share kar)\b",
-
-    r"\b(check kar|check karke|bata dena|bata do|bata de|pta krke|pata karke)\b",
-
-    r"\b(kar dena|kar do|kar de|kr dena|kr do|kr de|karke bhej)\b",
-
-    r"\b(ans bhej|answer bhej|questions solve|form bhar)\b",
+    r"\b(submit|complete|finish|prepare|create|make|update|fix|review|fill|solve|send|share|upload|forward|attach|download)\b",
+    r"\b(bhar\s*d[eo]|bhej\s*d[eo]|bhej\s*dena|send\s*kar|share\s*kar|upload\s*kar|forward\s*kar)\b",
+    r"\b(check\s*kar|check\s*karke|bata\s*dena|bata\s*do|bata\s*de|bta\s*d[eo]|pta\s*krke|pata\s*karke)\b",
+    r"\b(kar\s*dena|kar\s*do|kar\s*de|kr\s*dena|kr\s*do|kr\s*de|karke\s*bhej|karna\s*hai|krna\s*hai)\b",
+    r"\b(ans\s*bhej|answer\s*bhej|questions?\s*solve|form\s*bhar|assignment\s*bhej)\b",
 ]
 
 
 # Requests.
 REQUEST_PATTERNS = [
-    r"\b(can you|could you|would you|please|pls|plz)\b",
-    r"\b(mujhe.*bhej|mujhe.*chahiye)\b",
-    r"\b(ek baar.*bata|ek bar.*bata)\b",
+    r"\b(can\s*you|could\s*you|would\s*you|please|pls|plz|plzz)\b",
+    r"\b(mujhe.*bhej|mujhe.*chahiye|hume.*chahiye|humko.*bhej)\b",
+    r"\b(ek\s*baar.*bata|ek\s*bar.*bata|bta\s*sakte\s*ho|bata\s*sakte\s*ho)\b",
+    r"\b(de\s*de|de\s*do|bhej\s*na|bata\s*na)\b",
 ]
 
 
 # Deadline / time-related signals.
 DEADLINE_PATTERNS = [
-    r"\b(today|tomorrow|tonight|morning|evening)\b",
-    r"\b(aaj|kal|raat|subah|shaam)\b",
-    r"\b(deadline|due|before|within|by)\b",
-    r"\b(baje|bje)\b",
-    r"\b(submit.*\d+|assignment.*\d+)\b",
-
-    # Dates such as 1st, 2nd, 10th etc.
+    r"\b(today|tomorrow|tonight|morning|evening|afternoon)\b",
+    r"\b(aaj|kal|parso|raat|subah|shaam|dopahar)\b",
+    r"\b(deadline|due\s*date|due\s*time|due|before|within|by|last\s*date)\b",
+    r"\b(\d{1,2}\s*(?:baje|bje|am|pm))\b",
+    r"\b(submit.*\d+|assignment.*\d+|exam.*\d+|test.*\d+)\b",
     r"\b\d{1,2}(st|nd|rd|th)\b",
 ]
 
 
 # Decision-related signals.
 DECISION_PATTERNS = [
-    r"\b(decide|decided|decision|final|finalized|choose|selected|agreed)\b",
-    r"\b(decide kar|decide kr|final kar|select kar)\b",
-    r"\b(we will|we'll|lets|let's)\b",
+    r"\b(decide|decided|decision|final|finalized|choose|selected|agreed|confirmed|fixed)\b",
+    r"\b(decide\s*kar|decide\s*kr|final\s*kar|select\s*kar|confirm\s*kar|done\s*hai|pakka)\b",
+    r"\b(we\s*will|we\'ll|lets|let\'s|plan\s*hai)\b",
 ]
 
 
@@ -113,7 +108,7 @@ def calculate_candidate_score(message):
         score += 2
         reasons.append("decision")
 
-    # A question by itself is weak evidence.
+    # A question by itself is weak evidence, but when combined with keywords it's actionable
     if "?" in message:
         score += 1
         reasons.append("question")

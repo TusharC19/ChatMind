@@ -7,7 +7,8 @@ def analyze_chat(
     df,
     window=2,
     batch_size=5,
-    delay=1
+    delay=1,
+    progress_callback=None
 ):
     """
     Run the complete AI conversation analysis pipeline.
@@ -17,7 +18,7 @@ def analyze_chat(
             ↓
         Candidate Filtering
             ↓
-        Gemini Analysis
+        Gemini Analysis (with optional progress callback)
             ↓
         Post-processing
             ↓
@@ -42,7 +43,8 @@ def analyze_chat(
         candidates,
         window=window,
         batch_size=batch_size,
-        delay=delay
+        delay=delay,
+        progress_callback=progress_callback
     )
 
     if results.empty:
