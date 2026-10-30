@@ -270,6 +270,10 @@ if uploaded_file is not None:
         st.session_state.ai_results = None
         st.session_state.semantic_search = None
         st.session_state.show_analysis = False
+        st.session_state.storylines = None
+        st.session_state.copilot_messages = []
+        st.session_state.action_status_dict = {}
+        st.session_state.resolved_questions_dict = {}
 
 
     # --------------------------------------------------
@@ -319,6 +323,13 @@ if uploaded_file is not None:
     # ==================================================
 
     if st.session_state.show_analysis:
+
+        # Default actionable_results if AI analysis has not been run yet
+        actionable_results = (
+            deduplicate_actions(st.session_state.ai_results)
+            if st.session_state.ai_results is not None
+            else pd.DataFrame()
+        )
 
         # ==================================================
         # INTERACTIVE CHAT ANALYTICS DASHBOARD
@@ -769,6 +780,7 @@ if uploaded_file is not None:
                 progress_bar.progress(1.0)
                 status_msg.empty()
                 st.session_state.ai_results = ai_results
+                st.session_state.storylines = None
 
                 # Sync with semantic search index
                 if st.session_state.semantic_search is None:
