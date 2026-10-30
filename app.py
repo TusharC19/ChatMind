@@ -8,6 +8,8 @@ import seaborn as sns
 
 from ai.analyzer import analyze_chat
 from ai.semantic_search import SemanticSearch
+from ai.storyline_detector import detect_storylines, filter_storylines
+from ai.copilot import ask_copilot, get_suggested_prompts
 
 
 def show_action_source(df, row):
@@ -1200,248 +1202,193 @@ if uploaded_file is not None:
                 render_handover_digest(df, actionable_results, selected_user)
 
         # ==================================================
-        # ASK YOUR CONVERSATION
+        # STAGE 5: DISCUSSION STORYLINES & CHAPTERS
         # ==================================================
 
-        st.title("🔎 Ask Your Conversation")
-
+        st.divider()
+        st.title("📖 Discussion Storylines & Chapters")
         st.write(
-            "Search your conversation using natural language."
+            "Auto-discovered conversation chapters and topics grouped across time and semantic focus."
         )
 
-
-        query = st.text_input(
-            "What do you want to find?",
-            placeholder=(
-                "e.g. When do I need to "
-                "submit the assignment?"
-            )
-        )
-
-
-        if st.button(
-            "Search Conversation"
-        ):
-
-            if not query.strip():
-
-                st.warning(
-                    "Please enter a question or search query."
+        if "storylines" not in st.session_state or st.session_state.storylines is None:
+            q_for_story = helper.detect_unanswered_questions(df)
+            act_for_story = actionable_results if not actionable_results.empty else None
+            with st.spinner("Analyzing conversation sessions and topic threads..."):
+                st.session_state.storylines = detect_storylines(
+                    df,
+                    gap_hours=4,
+                    min_messages=4,
+                    actionable_df=act_for_story,
+                    questions_df=q_for_story
                 )
 
+        all_storylines = st.session_state.storylines or []
+
+        if not all_storylines:
+            st.info("No significant multi-message discussion threads discovered.")
+        else:
+            total_stories = len(all_storylines)
+            avg_duration = int(sum(s["duration_mins"] for s in all_storylines) / max(total_stories, 1))
+            total_story_msgs = sum(s["message_count"] for s in all_storylines)
+
+            st_met1, st_met2, st_met3 = st.columns(3)
+            with st_met1:
+                st.metric("Discussion Chapters", total_stories)
+            with st_met2:
+                st.metric("Avg Thread Duration", f"{avg_duration} mins")
+            with st_met3:
+                st.metric("Messages in Threads", f"{total_story_msgs} / {len(df)}")
+
+            story_search_col1, story_search_col2 = st.columns([2, 1])
+            with story_search_col1:
+                story_query = st.text_input(
+                    "Filter storylines by keyword",
+                    placeholder="e.g. formula, notes, pyq, test",
+                    key="story_search_input"
+                )
+            with story_search_col2:
+                story_part = st.selectbox(
+                    "Participant",
+                    options=["Overall"] + [u for u in df["user"].unique() if u != "group_notification"],
+                    key="story_user_filter"
+                )
+
+            filtered_stories = filter_storylines(
+                all_storylines,
+                query=story_query,
+                participant=story_part
+            )
+
+            if not filtered_stories:
+                st.info("No storylines match your filter criteria.")
             else:
-                if st.session_state.semantic_search is None:
-                    with st.spinner("Building conversation search index for instant queries..."):
-                        ss = SemanticSearch()
-                        ss.build_index(df, ai_results=st.session_state.ai_results)
-                        st.session_state.semantic_search = ss
-
-                with st.spinner(
-                    "Searching conversation..."
-                ):
-
-                    search_results = (
-                        st.session_state.semantic_search.search(
-                            query,
-                            top_k=5
-                        )
-                    )
-
-
-                if not search_results:
-
-                    st.info(
-                        "No relevant messages found."
-                    )
-
-                else:
-
-                    # ==============================================
-                    # GROUNDED ANSWER
-                    # ==============================================
-
-                    grounded_answer = generate_grounded_answer(
-                        search_results
-                    )
-
-                    if grounded_answer is not None:
-
-                        st.subheader("🤖 Answer")
-
-                        st.markdown(
-                            grounded_answer["answer"]
-                        )
-
-                        result = grounded_answer["result"]
-
-                        st.caption(
-                            f"Based on Message {result['message_id']}"
-                        )
-
-                        evidence = grounded_answer["evidence"]
-
-                        if evidence:
-                            st.info(
-                                f'📌 Evidence: "{evidence}"'
+                st.caption(f"Showing {len(filtered_stories)} of {total_stories} chapters.")
+                for s in filtered_stories[:15]:
+                    with st.container(border=True):
+                        s_col1, s_col2 = st.columns([3, 1], vertical_alignment="top")
+                        with s_col1:
+                            start_str = s["start_time"].strftime("%b %d, %Y (%H:%M)")
+                            st.markdown(f"### 📌 {s['title']}")
+                            badge_row = (
+                                f":blue-badge[⏱️ {s['duration_mins']} mins]  "
+                                f":gray-badge[📅 {start_str}]  "
+                                f":violet-badge[👥 {s['participants'][0]}]  "
+                                f":green-badge[💬 {s['message_count']} msgs]"
                             )
+                            st.markdown(badge_row)
 
-                        ai_result = result.get("ai_result")
+                            if s["keywords"]:
+                                kw_str = " ".join([f":primary-badge[{kw}]" for kw in s["keywords"][:4]])
+                                st.markdown(f"**Keywords:** {kw_str}")
 
-                        if ai_result:
+                            if s["actions"]:
+                                st.markdown(f":red-badge[🎯 {len(s['actions'])} Tasks / Deadlines Originated Here]")
+                            if s["questions"]:
+                                st.markdown(f":orange-badge[❓ {len(s['questions'])} Unanswered Questions In This Thread]")
 
-                            answer_col1, answer_col2 = st.columns(2)
+                        with s_col2:
+                            st.caption(f"Chapter #{s['storyline_id']}")
 
-                            with answer_col1:
-                                st.write(
-                                    f"**Priority:** "
-                                    f"{ai_result.get('priority')}"
-                                )
+                        with st.expander(f"💬 Read Complete Thread ({s['message_count']} messages)"):
+                            thread_messages = df[df["message_id"].isin(s["message_ids"])].sort_values("date")
+                            for _, tm in thread_messages.iterrows():
+                                tm_time = tm["date"].strftime("%H:%M") if hasattr(tm["date"], "strftime") else ""
+                                st.markdown(f"**{tm['user']}** `[{tm_time}]`: {tm['message']}")
 
-                            with answer_col2:
-                                st.write(
-                                    f"**Confidence:** "
-                                    f"{ai_result.get('confidence')}"
-                                )
+        # ==================================================
+        # STAGE 6: CONVERSATIONAL RAG COPILOT
+        # ==================================================
 
-                        st.divider()
+        st.divider()
+        cop_head1, cop_head2 = st.columns([3, 1], vertical_alignment="bottom")
+        with cop_head1:
+            st.title("💬 ChatMind Conversational Copilot")
+            st.caption("Multi-turn AI assistant grounded in semantic search and action intelligence.")
+        with cop_head2:
+            if st.button("🗑️ Clear Chat History", key="clear_copilot_chat"):
+                st.session_state.copilot_messages = []
+                st.rerun()
 
-                    # ==============================================
-                    # SUPPORTING MESSAGES
-                    # ==============================================
+        if "copilot_messages" not in st.session_state:
+            st.session_state.copilot_messages = []
 
-                    st.subheader("🔍 Relevant Messages")
+        if st.session_state.semantic_search is None:
+            with st.spinner("Building conversation search index for instant queries..."):
+                ss = SemanticSearch()
+                ss.build_index(df, ai_results=st.session_state.ai_results)
+                st.session_state.semantic_search = ss
 
-                    for result in search_results:
+        if not st.session_state.copilot_messages:
+            st.write("💡 **Quick Questions to Ask:**")
+            starters = get_suggested_prompts(df, actionable_results)
+            col_p1, col_p2 = st.columns(2)
+            with col_p1:
+                if st.button(f"🎯 {starters[0]}", key="starter_btn_0"):
+                    st.session_state.copilot_pending_query = starters[0]
+                    st.rerun()
+                if len(starters) > 1 and st.button(f"❓ {starters[1]}", key="starter_btn_1"):
+                    st.session_state.copilot_pending_query = starters[1]
+                    st.rerun()
+            with col_p2:
+                if len(starters) > 2 and st.button(f"📝 {starters[2]}", key="starter_btn_2"):
+                    st.session_state.copilot_pending_query = starters[2]
+                    st.rerun()
+                if len(starters) > 3 and st.button(f"👥 {starters[3]}", key="starter_btn_3"):
+                    st.session_state.copilot_pending_query = starters[3]
+                    st.rerun()
 
-                        st.markdown(
-                            f"### Message "
-                            f"{result['message_id']}"
-                        )
-
-                        st.write(
-                            f"**{result['user']}:** "
-                            f"{result['message']}"
-                        )
-
-
-                        # ----------------------------------
-                        # SEARCH SCORES
-                        # ----------------------------------
-
-                        score_col1, score_col2, score_col3 = (
-                            st.columns(3)
-                        )
-
-                        with score_col1:
-
-                            st.caption(
-                                f"Semantic: "
-                                f"{result['semantic_score']:.4f}"
-                            )
-
-                        with score_col2:
-
-                            st.caption(
-                                f"Keyword: "
-                                f"{result['keyword_score']:.4f}"
-                            )
-
-                        with score_col3:
-
-                            st.caption(
-                                f"AI relevance: "
-                                f"{result['ai_score']:.4f}"
-                            )
-
-
-                        # ----------------------------------
-                        # AI INSIGHT
-                        # ----------------------------------
-
-                        ai_result = result.get(
-                            "ai_result"
-                        )
-
-
-                        if ai_result is not None:
-
+        for msg in st.session_state.copilot_messages:
+            with st.chat_message(msg["role"]):
+                st.markdown(msg["content"])
+                if msg.get("citations"):
+                    with st.expander(f"📚 Verified Sources ({len(msg['citations'])} citations)"):
+                        for c in msg["citations"]:
+                            c_rel = c.get("relevance", 0)
                             st.markdown(
-                                "#### 🧠 AI Insight"
+                                f"• **[Msg #{c['message_id']}] {c['user']}** ({c['date']}) - "
+                                f':blue-badge[{c_rel}% match]  \n'
+                                f'> "{c["message"]}"'
                             )
 
-                            insight_col1, insight_col2 = (
-                                st.columns(2)
+        pending_query = st.session_state.pop("copilot_pending_query", None)
+        user_input = st.chat_input("Ask anything about your conversation export...", submit_mode="disable")
+        active_query = pending_query or user_input
+
+        if active_query:
+            st.session_state.copilot_messages.append(
+                {"role": "user", "content": active_query}
+            )
+            with st.chat_message("user"):
+                st.markdown(active_query)
+
+            with st.chat_message("assistant"):
+                with st.status(":shimmer[Searching conversation index and analyzing context...]", type="compact") as status:
+                    copilot_res = ask_copilot(
+                        query=active_query,
+                        df=df,
+                        semantic_search=st.session_state.semantic_search,
+                        chat_history=st.session_state.copilot_messages[:-1],
+                        actionable_df=actionable_results if not actionable_results.empty else None
+                    )
+                    status.update(label="Grounded answer synthesized", state="complete")
+
+                st.markdown(copilot_res["answer"])
+                if copilot_res.get("citations"):
+                    with st.expander(f"📚 Verified Sources ({len(copilot_res['citations'])} citations)"):
+                        for c in copilot_res["citations"]:
+                            c_rel = c.get("relevance", 0)
+                            st.markdown(
+                                f"• **[Msg #{c['message_id']}] {c['user']}** ({c['date']}) - "
+                                f':blue-badge[{c_rel}% match]  \n'
+                                f'> "{c["message"]}"'
                             )
 
-                            with insight_col1:
-
-                                st.write(
-                                    f"**Type:** "
-                                    f"{ai_result['type']}"
-                                )
-
-                                task = ai_result.get(
-                                    "task"
-                                )
-
-                                if task is not None:
-
-                                    st.write(
-                                        f"**Task:** {task}"
-                                    )
-
-                                deadline = ai_result.get(
-                                    "deadline"
-                                )
-
-                                if deadline is not None and not pd.isna(deadline):
-
-                                    st.write(
-                                        f"**Deadline:** "
-                                        f"{deadline}"
-                                    )
-
-                            with insight_col2:
-
-                                st.write(
-                                    f"**Priority:** "
-                                    f"{ai_result['priority']}"
-                                )
-
-                                st.write(
-                                    f"**Confidence:** "
-                                    f"{ai_result['confidence']}"
-                                )
-
-                                evidence = ai_result.get(
-                                    "evidence"
-                                )
-
-                                if evidence is not None:
-
-                                    st.write(
-                                        f"**Evidence:** "
-                                        f"{evidence}"
-                                    )
-
-
-                        # ----------------------------------
-                        # ORIGINAL CONTEXT
-                        # ----------------------------------
-
-                        with st.expander(
-                            "💬 View conversation context"
-                        ):
-
-                            for context_message in (
-                                result["context"]
-                            ):
-
-                                st.write(
-                                    f"**[{context_message['message_id']}] "
-                                    f"{context_message['user']}:** "
-                                    f"{context_message['message']}"
-                                )
-
-
-                        st.divider()
+            st.session_state.copilot_messages.append(
+                {
+                    "role": "assistant",
+                    "content": copilot_res["answer"],
+                    "citations": copilot_res.get("citations", [])
+                }
+            )
+            st.rerun()
