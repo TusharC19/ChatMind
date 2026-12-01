@@ -74,9 +74,14 @@ def ask_copilot(
         for _, act in actionable_df.iterrows():
             act_text = str(act.get('task') or act.get('message', '')).lower()
             if any(w in act_text for w in q_words if len(w) > 3):
+                due_val = act.get('normalized_deadline') or act.get('deadline_text') or act.get('deadline')
+                assignee = act.get('assigned_to') or act.get('user') or 'unassigned'
+                requester = act.get('requested_by')
+                status = act.get('status') or 'pending'
+                req_info = f", Requested by: {requester}" if requester and not pd.isna(requester) else ""
                 action_context.append(
                     f"• Task [Msg #{act.get('message_id')}]: {act.get('task')} "
-                    f"(Due: {act.get('deadline')}, Assignee: {act.get('user')}, Priority: {act.get('priority')})"
+                    f"(Due: {due_val}, Assignee: {assignee}{req_info}, Status: {status}, Priority: {act.get('priority')})"
                 )
 
     context_str = "\n".join(context_lines)

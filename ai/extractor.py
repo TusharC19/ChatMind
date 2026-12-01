@@ -25,12 +25,51 @@ class ExtractionResult(BaseModel):
 
     task: str | None = Field(
         default=None,
-        description="The action that needs to be performed, if any."
+        description="The concise action or commitment description, if any."
+    )
+
+    requested_by: str | None = Field(
+        default=None,
+        description="Participant who made the request, if this is a request; otherwise null."
+    )
+
+    assigned_to: str | None = Field(
+        default=None,
+        description=(
+            "Exact participant name explicitly responsible for doing the action, "
+            "or 'unassigned' when ownership is unclear. Never infer merely because a name is mentioned."
+        )
+    )
+
+    is_commitment: bool = Field(
+        default=False,
+        description=(
+            "True ONLY if a participant explicitly commits to performing the action "
+            "(e.g. 'I will submit it', 'Kal bhej dunga'). False for suggestions, possibilities, or unassigned requests."
+        )
     )
 
     deadline: str | None = Field(
         default=None,
-        description="Deadline or relevant time mentioned in the conversation, if any."
+        description="Original deadline or time wording mentioned in the conversation, if any."
+    )
+
+    deadline_text: str | None = Field(
+        default=None,
+        description="Exact original deadline wording from the conversation, if any."
+    )
+
+    normalized_deadline: str | None = Field(
+        default=None,
+        description=(
+            "ISO date YYYY-MM-DD ONLY when the message date and wording make the date unambiguous "
+            "(e.g., today/tomorrow/day-after-tomorrow or full calendar date). Use null if ambiguous (e.g., 'Friday', 'soon')."
+        )
+    )
+
+    status: str = Field(
+        default="pending",
+        description="One of: pending, completed, overdue, uncertain."
     )
 
     priority: str = Field(
@@ -81,48 +120,25 @@ def get_gemini_client():
     return _client
 
 
-def extract_information(context):
-    """
-    Analyze a single conversation context using Gemini
-    and return structured information.
-    """
+def _format_msg_line(msg):
+    date_part = msg.get("date")
+    if date_part:
+        return f'[{date_part}] {msg["user"]}: {msg["message"]}'
+    return f'{msg["user"]}: {msg["message"]}'
 
-    previous_messages = context["previous"]
-    current_message = context["current"]
-    next_messages = context["next"]
 
+def _format_context_block(message_id, context):
     previous_text = "\n".join(
-        f'{msg["user"]}: {msg["message"]}'
-        for msg in previous_messages
+        _format_msg_line(msg) for msg in context.get("previous", [])
     )
-
+    current = context["current"]
+    current_text = _format_msg_line(current)
     next_text = "\n".join(
-        f'{msg["user"]}: {msg["message"]}'
-        for msg in next_messages
+        _format_msg_line(msg) for msg in context.get("next", [])
     )
-
-    current_text = (
-        f'{current_message["user"]}: '
-        f'{current_message["message"]}'
-    )
-
-    message_id = current_message["message_id"]
-
-    prompt = f"""
-You are a conversation intelligence system analyzing a
-WhatsApp conversation.
-
-Your job is to identify actionable or important information.
-
-Understand informal language, Hinglish, abbreviations,
-and casual WhatsApp-style conversation.
-
-Do NOT invent information that is not present.
-
-Use the surrounding messages to understand the current message.
-
-MESSAGE_ID:
-{message_id}
+    return f"""
+MESSAGE_ID: {message_id}
+CURRENT_TIMESTAMP: {current.get("date", "")}
 
 PREVIOUS MESSAGES:
 {previous_text}
@@ -132,182 +148,64 @@ CURRENT MESSAGE:
 
 NEXT MESSAGES:
 {next_text}
+"""
 
-Classify the conversation into one of:
 
-- task
-- request
-- deadline
-- decision
-- information
-- none
+_COMMITMENT_EXTRACTION_RULES = """
+TASK vs REQUEST vs COMMITMENT — IMPORTANT DISTINCTIONS:
 
-TASK vs REQUEST:
+1. A TASK means a participant is committing to or clearly responsible for performing an action.
+   - Example: "I need to submit the assignment." -> type=task, assigned_to=<speaker>, is_commitment=true
+   - Example: "Kal bhej dunga." -> type=task, assigned_to=<speaker>, is_commitment=true
 
-A TASK means the speaker or the speaker's side is expected
-to perform the action.
+2. A REQUEST means the speaker (`requested_by`) is asking ANOTHER PERSON to perform an action or provide something.
+   - Example: "Can you send me the assignment?" -> type=request, requested_by=<speaker>, assigned_to="unassigned", is_commitment=false
+   - Example: "Mujhe notes bhej do." -> type=request, requested_by=<speaker>, assigned_to="unassigned", is_commitment=false
+   - NEVER assume a request is accepted or assign `assigned_to` merely because someone's name is mentioned (e.g., "Kriti bheji hai grp pe check kar" does NOT make Kriti the assignee). Set `assigned_to="unassigned"` unless a participant explicitly accepts or is unambiguously assigned responsibility in the conversation.
 
-Examples:
-- "I need to submit the assignment." → task
-- "I'll send the code tonight." → task
-- "I will complete the form." → task
+3. EXPLICIT COMMITMENT vs SUGGESTION / POSSIBILITY:
+   - Set `is_commitment=true` ONLY when a participant explicitly commits ("I will submit it", "I'll share tonight", "Kal bhej dunga", "Pakka kar dunga").
+   - Suggestions, brainstorming, or possibilities ("maybe we can try X", "we could meet", "midsem ke baad hi hoga sayad", "soch raha hoon") are NOT commitments (`is_commitment=false`). Classify vague suggestions as `information` or `none`, NOT `task` or `decision`.
 
-A REQUEST means the speaker is asking ANOTHER PERSON
-to perform an action or provide something.
+4. DEADLINE PRESERVATION & NORMALIZATION:
+   - `deadline_text` (and `deadline`): preserve the EXACT original wording from the conversation (e.g., "tomorrow", "kal", "Friday", "1st", "2026-09-15"). Use null if none.
+   - `normalized_deadline`: convert to `YYYY-MM-DD` ONLY when `CURRENT_TIMESTAMP` and the wording make the date 100% unambiguous (e.g., "today"/"aaj", "tomorrow"/"kal", "day after tomorrow"/"parso", or a complete explicit calendar date).
+   - If the date is ambiguous (e.g., bare "Friday", "next week", "soon", "1st" without month/year, "evening"), set `normalized_deadline=null`. NEVER invent or guess a date.
 
-Examples:
-- "Can you send me the assignment?" → request
-- "Please send the PYQ solution." → request
-- "Mujhe notes bhej do." → request
+5. STATUS:
+   - `status`: one of `pending`, `completed`, `overdue`, `uncertain`. Use `completed` only if the conversation explicitly confirms it is already done; `uncertain` if ownership/commitment/relevance is unclear; otherwise `pending`.
 
-Do NOT classify a message as a REQUEST merely because it
-contains an action verb such as send, solve, submit, check,
-prepare, or share.
+6. DECISION & INFORMATION:
+   - `decision`: something clearly finalized/agreed upon (not merely proposed).
+   - `information`: useful fact/update/announcement that does not require action (`is_commitment=false`).
 
-Determine WHO is expected to perform the action using the
-current message and surrounding context.
+7. STRICT GROUNDING & EVIDENCE:
+   - Do NOT invent actions, requesters, assignees, deadlines, or dates not directly supported by the conversation.
+   - For every result that is not `none`, provide `evidence` containing the exact original phrase/message from the conversation (not an explanation).
+   - If casual, vague, or unsupported: `type="none"`, `is_important=false`, `is_commitment=false`, `task=null`, `requested_by=null`, `assigned_to=null`, `deadline=null`, `deadline_text=null`, `normalized_deadline=null`, `status="uncertain"`, `evidence=null`.
+"""
 
-If the speaker describes their own responsibility,
-intention, or planned action, classify it as TASK.
 
-If the speaker asks another person to act or provide
-something, classify it as REQUEST.
+def extract_information(context):
+    """
+    Analyze a single conversation context using Gemini
+    and return structured information.
+    """
+    message_id = context["current"]["message_id"]
+    conversation_block = _format_context_block(message_id, context)
 
-If the context does not establish who should perform the
-action, do not invent an assignee. Prefer a conservative
-classification with lower confidence.
+    prompt = f"""
+You are a conversation intelligence system analyzing a WhatsApp conversation.
+Understand informal language, Hinglish, abbreviations, spelling mistakes, and casual WhatsApp style.
+Analyze the CURRENT MESSAGE using PREVIOUS and NEXT messages only to clarify context.
 
-DEADLINE:
+{conversation_block}
 
-A DEADLINE is used when a date, day, time, or time
-constraint is explicitly mentioned AND is clearly associated
-with an action, requirement, or commitment.
+Classify into one of: task, request, deadline, decision, information, none.
+Priority: low, medium, or high.
+{_COMMITMENT_EXTRACTION_RULES}
 
-Examples:
-- "Submit the assignment tomorrow." → deadline
-- "Kal submit karna hai." → deadline
-
-Do not classify every message containing a time as a
-deadline. The time must be meaningful to an action,
-requirement, or commitment.
-
-INFORMATION:
-
-An INFORMATION message contains a useful fact, update,
-announcement, or knowledge that does not necessarily
-require an action.
-
-DECISION:
-
-A DECISION means the conversation clearly indicates that
-something has been finalized, selected, agreed upon,
-or decided.
-
-Examples:
-- "We'll use React." → decision
-- "Topic finalized: Face Recognition." → decision
-- "Let's go with option 2." → decision
-
-Do not classify a suggestion as a decision unless the
-conversation indicates that it was actually accepted
-or finalized.
-
-CONTEXT INTERPRETATION:
-
-The CURRENT MESSAGE is the primary message being classified.
-
-PREVIOUS and NEXT messages are provided to clarify its meaning.
-
-Use context to determine:
-- who is speaking
-- who is being addressed
-- who is expected to perform an action
-- what an action refers to
-- what a deadline applies to
-- whether an action is personal or requested from another person
-
-Context may clarify the meaning, but NEVER invent an action,
-person, deadline, responsibility, or decision that is not
-supported by the conversation.
-
-AMBIGUOUS ACTIONS:
-
-If a message could reasonably be interpreted as either a
-TASK or REQUEST and the available context does not resolve
-the ambiguity, do not force a classification.
-
-Prefer NONE or INFORMATION with lower confidence rather
-than making an unsupported assumption.
-
-If there is an actionable task, describe it briefly.
-
-If a deadline or time is mentioned and clearly applies to
-an action, extract it. Otherwise use null.
-
-Use:
-- high priority for urgent or deadline-sensitive items
-- medium priority for useful requests or tasks
-- low priority for less important information
-
-If the context is insufficient, do not guess.
-
-STRICT ACCURACY RULES:
-
-1. DO NOT INVENT INFORMATION.
-   Only use information explicitly present in the
-   conversation or clearly established by its surrounding
-   messages.
-
-2. DO NOT ASSUME WHAT A VAGUE MESSAGE REFERS TO.
-
-3. The TASK field must describe only an action that is
-   actually supported by the conversation.
-
-4. The DEADLINE field must contain only a time/date
-   explicitly supported by the conversation.
-
-5. is_important should be TRUE only when the conversation
-   contains genuinely useful information, an actionable
-   request/task, a meaningful deadline, or a clear decision.
-
-6. If the conversation is casual, vague, or insufficient,
-   use:
-   - type = none
-   - task = null
-   - deadline = null
-   - evidence = null
-
-EVIDENCE REQUIREMENT:
-
-For every result that is not NONE, provide an "evidence"
-field containing the exact original message text or a short
-exact phrase from the conversation that directly supports
-your classification.
-
-Do NOT write an explanation in the evidence field.
-
-Evidence must come directly from the conversation.
-
-For tasks, the evidence must support the actual action
-described in the task.
-
-For requests, the evidence must support that another person
-is being asked to perform or provide something.
-
-For deadlines, the evidence must support both the existence
-of the deadline and what it applies to.
-
-For decisions, the evidence must support that the decision
-was actually finalized or agreed upon.
-
-Do not use surrounding context to invent an action.
-Context may clarify a message, but the resulting task,
-request, deadline, or decision must still be directly
-supported by the conversation.
-
-Return the MESSAGE_ID exactly as provided.
-
-Return only the requested structured output.
+Return the MESSAGE_ID ({message_id}) exactly as provided. Return only the requested structured output.
 """
 
     max_retries = 3
@@ -381,263 +279,23 @@ def extract_batch_information(batch):
     using a single Gemini request.
     """
 
-    conversation_blocks = []
-
-    for item in batch:
-
-        message_id = item["message_id"]
-        context = item["context"]
-
-        previous_text = "\n".join(
-            f'{msg["user"]}: {msg["message"]}'
-            for msg in context["previous"]
-        )
-
-        current = context["current"]
-
-        current_text = (
-            f'{current["user"]}: '
-            f'{current["message"]}'
-        )
-
-        next_text = "\n".join(
-            f'{msg["user"]}: {msg["message"]}'
-            for msg in context["next"]
-        )
-
-        conversation = f"""
-MESSAGE_ID: {message_id}
-
-PREVIOUS MESSAGES:
-{previous_text}
-
-CURRENT MESSAGE:
-{current_text}
-
-NEXT MESSAGES:
-{next_text}
-"""
-
-        conversation_blocks.append(conversation)
+    conversation_blocks = [
+        _format_context_block(item["message_id"], item["context"])
+        for item in batch
+    ]
 
     all_conversations = "\n\n--------------------\n\n".join(
         conversation_blocks
     )
 
     prompt = f"""
-You are a conversation intelligence system analyzing
-multiple WhatsApp conversations.
-
+You are a conversation intelligence system analyzing multiple WhatsApp conversations.
 Analyze EACH conversation independently.
+Understand informal WhatsApp language, Hinglish, abbreviations, spelling mistakes, and casual conversation.
 
-Your goal is to identify genuinely useful information
-from the conversation, especially tasks, requests,
-deadlines, decisions, and important updates.
+{_COMMITMENT_EXTRACTION_RULES}
 
-Understand:
-- informal WhatsApp language
-- Hinglish
-- abbreviations
-- spelling mistakes
-- casual conversation
-
-TASK vs REQUEST — IMPORTANT DISTINCTION:
-
-A TASK means the speaker or the speaker's side is expected
-to perform the action.
-
-Examples:
-- "I need to submit the assignment." → task
-- "I'll send the code tonight." → task
-- "I will complete the form." → task
-
-A REQUEST means the speaker is asking ANOTHER PERSON
-to perform an action or provide something.
-
-Examples:
-- "Can you send me the assignment?" → request
-- "Please send the PYQ solution." → request
-- "Mujhe notes bhej do." → request
-
-DO NOT classify a message as a REQUEST merely because it
-contains an imperative/action verb such as:
-send, solve, submit, check, prepare, or share.
-
-Determine WHO is expected to perform the action using the
-current message and surrounding context.
-
-If the speaker describes their own responsibility,
-intention, or planned action, classify it as TASK.
-
-If the speaker asks another person to act or provide
-something, classify it as REQUEST.
-
-If the context does not establish who should perform the
-action, do not invent an assignee. Prefer a conservative
-classification with lower confidence.
-
-IMPORTANT:
-Do not assume that every imperative sentence is a request.
-The expected actor matters.
-
-DEADLINE:
-
-A DEADLINE is used when a specific date, day, time, or
-time constraint is explicitly mentioned AND is clearly
-associated with an action, requirement, or commitment.
-
-Examples:
-- "Submit the assignment tomorrow." → deadline
-- "Kal submit karna hai." → deadline
-
-Do not classify every message containing a time as a
-deadline. The time must be meaningful to an action,
-requirement, or commitment.
-
-INFORMATION:
-
-An INFORMATION message contains a useful fact, update,
-announcement, or knowledge that does not necessarily
-require an action.
-
-DECISION:
-
-A DECISION means the conversation clearly indicates that
-something has been finalized, selected, agreed upon,
-or decided.
-
-Examples:
-- "We'll use React." → decision
-- "Topic finalized: Face Recognition." → decision
-- "Let's go with option 2." → decision
-
-Do not classify a suggestion as a decision unless the
-conversation indicates that it was actually accepted
-or finalized.
-
-CONTEXT INTERPRETATION:
-
-The CURRENT MESSAGE is the primary message being classified.
-
-PREVIOUS and NEXT messages are provided to clarify its meaning.
-
-Use context to determine:
-- who is speaking
-- who is being addressed
-- who is expected to perform an action
-- what an action refers to
-- what a deadline applies to
-- whether an action is personal or requested from another person
-- whether a decision was actually finalized
-
-Context may clarify the meaning, but NEVER invent an action,
-person, deadline, responsibility, or decision that is not
-supported by the conversation.
-
-AMBIGUOUS ACTIONS:
-
-If a message could reasonably be interpreted as either
-a TASK or REQUEST and the available context does not
-resolve the ambiguity, do not force a classification.
-
-Prefer NONE or INFORMATION with lower confidence rather
-than making an unsupported assumption.
-
-STRICT ACCURACY RULES:
-
-1. DO NOT INVENT INFORMATION.
-   Only use information explicitly present in the
-   conversation or clearly established by its surrounding
-   messages.
-
-2. DO NOT ASSUME WHAT A VAGUE MESSAGE REFERS TO.
-   For example, if someone only says "kal raat ko",
-   do not invent what they will do unless the surrounding
-   conversation clearly establishes the action.
-
-3. A TASK means the speaker or the speaker's side is
-   expected to perform a clear action.
-
-4. A REQUEST means the speaker is asking another person
-   to perform an action or provide something.
-
-5. A DEADLINE means a specific date, day, time, or
-   time constraint is explicitly mentioned AND the
-   surrounding conversation clearly establishes what
-   it applies to.
-
-6. An INFORMATION message contains a useful fact,
-   update, announcement, or knowledge that does not
-   necessarily require an action.
-
-7. A DECISION means the conversation clearly indicates
-   that something has been decided, finalized, selected,
-   or agreed upon.
-
-8. Use NONE when:
-   - the message is casual conversation
-   - the context is insufficient
-   - the message is too vague to classify reliably
-   - there is no genuinely useful information
-
-9. If you are uncertain, prefer NONE or INFORMATION
-   rather than making an unsupported assumption.
-
-10. The TASK field must describe only an action that is
-    actually supported by the conversation.
-
-11. The DEADLINE field must contain only a time/date
-    explicitly supported by the conversation.
-    Do not create a deadline from assumptions.
-
-12. is_important should be TRUE only when the
-    conversation contains genuinely useful information,
-    an actionable request/task, a meaningful deadline,
-    or a clear decision.
-
-13. Preserve the MESSAGE_ID exactly as provided.
-
-14. CONTEXT MUST NOT BE USED TO INVENT FACTS.
-    Context may clarify the meaning of the current message,
-    but every extracted result must remain supported by
-    the conversation.
-
-15. EVIDENCE REQUIREMENT:
-    For every result that is not NONE, provide an
-    "evidence" field containing the exact original
-    message text or a short exact phrase from the
-    conversation that directly supports your decision.
-
-16. Do NOT write an explanation in the evidence field.
-    Evidence must come directly from the conversation.
-
-17. If there is no clear supporting evidence, use:
-    - type = none
-    - task = null
-    - deadline = null
-    - evidence = null
-
-18. For tasks, the evidence must support the actual action
-    described in the task.
-
-19. For requests, the evidence must support that another
-    person is being asked to perform or provide something.
-
-20. For deadlines, the evidence must support both the
-    existence of the deadline and what it applies to.
-
-21. For decisions, the evidence must support that the
-    decision was actually finalized or agreed upon.
-
-22. Do not use surrounding context to invent an action.
-    Context may clarify a message, but the resulting task,
-    request, deadline, or decision must still be directly
-    supported by the conversation.
-
-23. If a TASK and REQUEST interpretation are both possible
-    and context does not resolve the difference, prefer
-    NONE or INFORMATION with lower confidence rather than
-    inventing who is responsible.
+Preserve each MESSAGE_ID exactly as provided.
 
 CONVERSATIONS:
 

@@ -7,6 +7,14 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 
 from ai.analyzer import analyze_chat
+from ai.commitment_utils import (
+    UNASSIGNED_VALUE,
+    VALID_STATUSES,
+    apply_user_overrides,
+    clean_optional_text,
+    deduplicate_actions as _shared_deduplicate_actions,
+    normalize_deadline_expression,
+)
 from ai.semantic_search import SemanticSearch
 from ai.storyline_detector import detect_storylines, filter_storylines
 from ai.copilot import ask_copilot, get_suggested_prompts
@@ -54,115 +62,10 @@ def show_action_source(df, row):
 
 def deduplicate_actions(actions_df):
     """
-    Merge duplicate actions even when Gemini assigns different types
-    (for example, task vs request).
-
-    The action text and deadline are used as the identity of an action.
-    The highest-confidence occurrence is retained, so its source/evidence
-    remains available.
+    Merge duplicate actions ONLY when task, deadline, assignee, requester,
+    commitment status, and conversation context align.
     """
-    if actions_df is None or actions_df.empty:
-        return actions_df
-
-    result = actions_df.copy()
-
-    def normalize_action(value):
-        if value is None or pd.isna(value):
-            return ""
-
-        text = str(value).lower().strip()
-
-        # Remove common punctuation and normalize whitespace.
-        text = re.sub(r"[^a-z0-9\s]", " ", text)
-        text = re.sub(r"\\s+", " ", text).strip()
-
-        # Small normalization for common wording differences.
-        replacements = {
-            "provided": "",
-            "the": "",
-            "a": "",
-            "an": "",
-        }
-
-        words = [
-            word for word in text.split()
-            if word not in replacements
-        ]
-
-        return " ".join(words)
-
-    def normalize_deadline(value):
-        if value is None or pd.isna(value):
-            return ""
-        return " ".join(str(value).lower().strip().split())
-
-    # IMPORTANT:
-    # Type is deliberately NOT part of the duplicate key.
-    #
-    # This means:
-    #   task  -> "fill out the assignment form"
-    #   request -> "fill out the assignment form"
-    #
-    # are recognized as the same practical action.
-    result["_action_key"] = result.apply(
-        lambda row: (
-            normalize_action(
-                row.get("task")
-            ) or normalize_action(
-                row.get("message")
-            ),
-            normalize_deadline(
-                row.get("deadline")
-            ),
-        ),
-        axis=1,
-    )
-
-    result["_confidence_num"] = pd.to_numeric(
-        result["confidence"],
-        errors="coerce"
-    ).fillna(0)
-
-    # Prefer higher-confidence extraction.
-    # If confidence is equal, prefer deadline > task > request > decision.
-    type_priority = {
-        "deadline": 4,
-        "task": 3,
-        "request": 2,
-        "decision": 1,
-    }
-
-    result["_type_priority"] = (
-        result["type"]
-        .astype(str)
-        .str.lower()
-        .map(type_priority)
-        .fillna(0)
-    )
-
-    result = (
-        result
-        .sort_values(
-            ["_action_key", "_confidence_num", "_type_priority"],
-            ascending=[True, False, False],
-        )
-        .drop_duplicates(
-            subset="_action_key",
-            keep="first",
-        )
-        .drop(
-            columns=[
-                "_action_key",
-                "_confidence_num",
-                "_type_priority",
-            ]
-        )
-    )
-
-    if "message_id" in result.columns:
-        result = result.sort_values("message_id")
-
-    return result.reset_index(drop=True)
+    return _shared_deduplicate_actions(actions_df)
 
 
 
@@ -231,6 +134,15 @@ if "semantic_search" not in st.session_state:
 if "uploaded_file_key" not in st.session_state:
     st.session_state.uploaded_file_key = None
 
+if "action_status_dict" not in st.session_state:
+    st.session_state.action_status_dict = {}
+
+if "action_overrides" not in st.session_state:
+    st.session_state.action_overrides = {}
+
+if "resolved_questions_dict" not in st.session_state:
+    st.session_state.resolved_questions_dict = {}
+
 
 # ==================================================
 # SIDEBAR
@@ -273,6 +185,7 @@ if uploaded_file is not None:
         st.session_state.storylines = None
         st.session_state.copilot_messages = []
         st.session_state.action_status_dict = {}
+        st.session_state.action_overrides = {}
         st.session_state.resolved_questions_dict = {}
 
 
@@ -326,7 +239,11 @@ if uploaded_file is not None:
 
         # Default actionable_results if AI analysis has not been run yet
         actionable_results = (
-            deduplicate_actions(st.session_state.ai_results)
+            apply_user_overrides(
+                deduplicate_actions(st.session_state.ai_results),
+                overrides_dict=st.session_state.action_overrides,
+                action_status_dict=st.session_state.action_status_dict,
+            )
             if st.session_state.ai_results is not None
             else pd.DataFrame()
         )
@@ -780,6 +697,8 @@ if uploaded_file is not None:
                 progress_bar.progress(1.0)
                 status_msg.empty()
                 st.session_state.ai_results = ai_results
+                st.session_state.action_overrides = {}
+                st.session_state.action_status_dict = {}
                 st.session_state.storylines = None
 
                 # Sync with semantic search index
@@ -806,8 +725,13 @@ if uploaded_file is not None:
                 st.session_state.ai_results
             )
 
-            actionable_results = deduplicate_actions(
+            base_actionable_results = deduplicate_actions(
                 ai_results
+            )
+            actionable_results = apply_user_overrides(
+                base_actionable_results,
+                overrides_dict=st.session_state.action_overrides,
+                action_status_dict=st.session_state.action_status_dict,
             )
 
 
@@ -888,17 +812,23 @@ if uploaded_file is not None:
 
             if not actionable.empty:
 
-                display_columns = [
+                desired_columns = [
                     "message_id",
                     "user",
-                    "message",
                     "type",
                     "task",
-                    "deadline",
+                    "requested_by",
+                    "assigned_to",
+                    "is_commitment",
+                    "deadline_text",
+                    "normalized_deadline",
+                    "status",
                     "priority",
                     "confidence",
-                    "evidence"
+                    "is_user_edited",
+                    "evidence",
                 ]
+                display_columns = [c for c in desired_columns if c in actionable.columns]
 
                 st.dataframe(
                     actionable[display_columns],
@@ -958,10 +888,24 @@ if uploaded_file is not None:
                     st.info("No actionable tasks or deadlines found.")
                     return
 
-                total_items = len(actions_data)
+                board_df = apply_user_overrides(
+                    actions_data,
+                    overrides_dict=st.session_state.action_overrides,
+                    action_status_dict=st.session_state.action_status_dict,
+                )
+
+                participants = [
+                    u for u in full_chat_df["user"].dropna().unique()
+                    if u != "group_notification"
+                ]
+
+                total_items = len(board_df)
                 completed_count = sum(
-                    1 for _, r in actions_data.iterrows()
-                    if st.session_state.action_status_dict.get(int(r["message_id"]), False)
+                    1 for _, r in board_df.iterrows()
+                    if (
+                        st.session_state.action_status_dict.get(int(r["message_id"]), False)
+                        or str(r.get("status", "")).lower() == "completed"
+                    )
                 )
 
                 # Interactive Progress Bar
@@ -973,39 +917,46 @@ if uploaded_file is not None:
                 if user_scope != "Overall":
                     view_mode = st.segmented_control(
                         "Scope",
-                        options=["All Actions", f"My To-Dos ({user_scope})", "Waiting on Others", "Completed"],
+                        options=["All Actions", f"My To-Dos ({user_scope})", "Waiting on Others", "Unassigned", "Completed"],
                         default="All Actions",
                         key="action_scope_segmented"
                     )
                 else:
                     view_mode = st.segmented_control(
                         "Scope",
-                        options=["All Actions", "High Priority", "Deadlines", "Tasks", "Requests", "Completed"],
+                        options=["All Actions", "Commitments", "Requests", "Unassigned", "High Priority", "Overdue", "Completed"],
                         default="All Actions",
                         key="action_scope_segmented"
                     )
 
                 # Filter items based on selected scope
                 display_items = []
-                for _, row in actions_data.iterrows():
+                for _, row in board_df.iterrows():
                     m_id = int(row["message_id"])
-                    is_done = st.session_state.action_status_dict.get(m_id, False)
+                    row_status = str(row.get("status") or "pending").strip().lower()
+                    is_done = bool(st.session_state.action_status_dict.get(m_id, False)) or row_status == "completed"
                     row_user = str(row.get("user", "")).strip()
                     row_type = str(row.get("type", "")).strip().lower()
                     row_priority = str(row.get("priority", "")).strip().lower()
+                    requested_by = clean_optional_text(row.get("requested_by"))
+                    assigned_to = clean_optional_text(row.get("assigned_to")) or UNASSIGNED_VALUE
+                    is_commitment = bool(row.get("is_commitment", False))
 
-                    # Tag responsibility
+                    # Tag responsibility cleanly without conflating requester and assignee
                     if user_scope != "Overall":
-                        if row_type == "task" and row_user == user_scope:
-                            resp_tag = "🎯 My Commitment"
-                        elif row_type == "request" and row_user != user_scope:
-                            resp_tag = "📥 Requested from Me"
-                        elif row_type == "request" and row_user == user_scope:
+                        if assigned_to == user_scope:
+                            resp_tag = "🎯 Assigned to Me"
+                        elif requested_by == user_scope and assigned_to != user_scope:
                             resp_tag = "⏳ Waiting on Others"
+                        elif assigned_to == UNASSIGNED_VALUE:
+                            resp_tag = "❓ Unassigned"
                         else:
-                            resp_tag = "📌 Shared / General"
+                            resp_tag = f"👤 Owner: {assigned_to}"
                     else:
-                        resp_tag = f"👤 {row_user}"
+                        if assigned_to == UNASSIGNED_VALUE:
+                            resp_tag = "❓ Unassigned"
+                        else:
+                            resp_tag = f"👤 Owner: {assigned_to}"
 
                     # Scope filtering
                     if view_mode == "Completed":
@@ -1015,31 +966,48 @@ if uploaded_file is not None:
                         if is_done and view_mode != "All Actions":
                             continue
                         if user_scope != "Overall":
-                            if "My To-Dos" in str(view_mode) and resp_tag not in ["🎯 My Commitment", "📥 Requested from Me"]:
+                            if "My To-Dos" in str(view_mode) and assigned_to != user_scope:
                                 continue
-                            if view_mode == "Waiting on Others" and resp_tag != "⏳ Waiting on Others":
+                            if view_mode == "Waiting on Others" and not (requested_by == user_scope and assigned_to != user_scope):
+                                continue
+                            if view_mode == "Unassigned" and assigned_to != UNASSIGNED_VALUE:
                                 continue
                         else:
-                            if view_mode == "High Priority" and row_priority != "high":
-                                continue
-                            if view_mode == "Deadlines" and row_type != "deadline":
-                                continue
-                            if view_mode == "Tasks" and row_type != "task":
+                            if view_mode == "Commitments" and not is_commitment:
                                 continue
                             if view_mode == "Requests" and row_type != "request":
                                 continue
+                            if view_mode == "Unassigned" and assigned_to != UNASSIGNED_VALUE:
+                                continue
+                            if view_mode == "High Priority" and row_priority != "high":
+                                continue
+                            if view_mode == "Overdue" and row_status != "overdue":
+                                continue
 
-                    display_items.append((row, m_id, is_done, resp_tag))
+                    display_items.append((row, m_id, is_done, resp_tag, requested_by, assigned_to, row_status, is_commitment))
 
                 if not display_items:
                     st.info(f"No items match the '{view_mode}' filter.")
                     return
 
-                for row, m_id, is_done, resp_tag in display_items:
+                for row, m_id, is_done, resp_tag, requested_by, assigned_to, row_status, is_commitment in display_items:
                     task_title = row.get("task") or row.get("message")
-                    deadline = row.get("deadline") or "Not specified"
+                    dl_text = clean_optional_text(row.get("deadline_text")) or clean_optional_text(row.get("deadline"))
+                    norm_dl = clean_optional_text(row.get("normalized_deadline"))
+                    dl_status = str(row.get("deadline_status") or ("resolved" if norm_dl else ("unresolved" if dl_text else "none")))
                     priority = str(row.get("priority", "medium")).capitalize()
-                    evidence = row.get("evidence") or ""
+                    confidence_pct = int(round(float(row.get("confidence", 0.0)) * 100))
+                    evidence = clean_optional_text(row.get("evidence")) or ""
+                    is_edited = bool(row.get("is_user_edited", False))
+
+                    if dl_text and norm_dl:
+                        deadline_display = f"{dl_text} → **{norm_dl}**"
+                    elif dl_text and dl_status == "unresolved":
+                        deadline_display = f"{dl_text} *(⚠️ unresolved — confirm date)*"
+                    elif dl_text:
+                        deadline_display = dl_text
+                    else:
+                        deadline_display = "Not specified"
 
                     with st.container(border=True):
                         card_col1, card_col2 = st.columns([3, 1], vertical_alignment="top")
@@ -1052,23 +1020,45 @@ if uploaded_file is not None:
                             )
                             if checked != is_done:
                                 st.session_state.action_status_dict[m_id] = checked
-                                st.rerun(scope="fragment")
+                                st.rerun()
 
                             p_color = "red" if priority.lower() == "high" else ("orange" if priority.lower() == "medium" else "blue")
-                            st.markdown(
-                                f":{p_color}-badge[{priority}]  "
-                                f":gray-badge[{row.get('type', 'Action').capitalize()}]  "
-                                f":violet-badge[{resp_tag}]  "
-                                f"⏱️ **Due:** {deadline}"
+                            s_color = (
+                                "green" if row_status == "completed"
+                                else ("red" if row_status == "overdue"
+                                else ("gray" if row_status == "uncertain" else "orange"))
                             )
+                            badges = [
+                                f":{p_color}-badge[{priority}]",
+                                f":gray-badge[{row.get('type', 'Action').capitalize()}]",
+                                f":{s_color}-badge[Status: {row_status.capitalize()}]",
+                                f":violet-badge[{resp_tag}]",
+                                f":blue-badge[{confidence_pct}% conf]",
+                            ]
+                            if is_commitment:
+                                badges.append(":green-badge[✅ Commitment]")
+                            if is_edited:
+                                badges.append(":yellow-badge[✏️ User Edited]")
+                            st.markdown("  ".join(badges))
+
+                            meta_parts = []
+                            if requested_by:
+                                meta_parts.append(f"**Requested by:** {requested_by}")
+                            meta_parts.append(f"**Assigned to:** {assigned_to if assigned_to != UNASSIGNED_VALUE else 'Unassigned / Unknown'}")
+                            meta_parts.append(f"⏱️ **Deadline:** {deadline_display}")
+                            st.caption("  •  ".join(meta_parts))
+
+                            if evidence:
+                                st.caption(f"📌 **Evidence:** \"{evidence}\"")
 
                         with card_col2:
+                            cal_deadline_arg = norm_dl or dl_text or ""
                             cal_data = helper.create_calendar_entry(
                                 title=task_title,
-                                deadline_str=deadline,
+                                deadline_str=cal_deadline_arg,
                                 base_date=row.get("date"),
                                 evidence=evidence,
-                                user=row.get("user")
+                                user=assigned_to if assigned_to != UNASSIGNED_VALUE else row.get("user")
                             )
                             st.link_button("📅 Google Cal", cal_data["gcal_url"])
                             st.download_button(
@@ -1079,8 +1069,70 @@ if uploaded_file is not None:
                                 key=f"ics_btn_{m_id}"
                             )
 
-                        with st.expander(f"🔎 Source Context (Message {m_id})"):
-                            show_action_source(full_chat_df, row)
+                        edit_col, src_col = st.columns(2)
+                        with edit_col:
+                            with st.expander("✏️ Correct Assignee / Deadline / Status"):
+                                assignee_options = [UNASSIGNED_VALUE] + participants
+                                if assigned_to not in assignee_options:
+                                    assignee_options.append(assigned_to)
+                                new_assignee = st.selectbox(
+                                    "Assigned to",
+                                    options=assignee_options,
+                                    index=assignee_options.index(assigned_to),
+                                    key=f"edit_assignee_{m_id}"
+                                )
+                                new_dl_text = st.text_input(
+                                    "Deadline wording",
+                                    value=dl_text or "",
+                                    placeholder="e.g., tomorrow, Friday, 2026-12-10",
+                                    key=f"edit_dl_text_{m_id}"
+                                )
+                                new_norm_dl = st.text_input(
+                                    "Normalized date (YYYY-MM-DD, optional)",
+                                    value=norm_dl or "",
+                                    placeholder="Leave blank to auto-resolve or keep unresolved",
+                                    key=f"edit_norm_dl_{m_id}"
+                                )
+                                status_options = sorted(VALID_STATUSES)
+                                new_status = st.selectbox(
+                                    "Status",
+                                    options=status_options,
+                                    index=status_options.index(row_status if row_status in status_options else "pending"),
+                                    key=f"edit_status_{m_id}"
+                                )
+
+                                btn_save, btn_reset = st.columns(2)
+                                with btn_save:
+                                    if st.button("Save Correction", key=f"save_corr_{m_id}"):
+                                        override_payload = {
+                                            "assigned_to": new_assignee,
+                                            "deadline_text": new_dl_text,
+                                            "status": new_status,
+                                        }
+                                        if new_norm_dl.strip():
+                                            override_payload["normalized_deadline"] = new_norm_dl.strip()
+                                        else:
+                                            auto_dl = normalize_deadline_expression(new_dl_text, base_date=row.get("date"))
+                                            override_payload["normalized_deadline"] = auto_dl["normalized_deadline"]
+                                        st.session_state.action_overrides[m_id] = override_payload
+                                        st.session_state.action_status_dict[m_id] = (new_status == "completed")
+                                        st.rerun()
+                                with btn_reset:
+                                    if is_edited and st.button("Reset to AI", key=f"reset_corr_{m_id}"):
+                                        st.session_state.action_overrides.pop(m_id, None)
+                                        st.session_state.action_status_dict.pop(m_id, None)
+                                        st.rerun()
+
+                                if is_edited:
+                                    st.caption(
+                                        f"Original AI extraction — Assignee: `{row.get('ai_assigned_to')}`, "
+                                        f"Deadline: `{row.get('ai_deadline_text')}`, "
+                                        f"Status: `{row.get('ai_status')}`"
+                                    )
+
+                        with src_col:
+                            with st.expander(f"🔎 Source Context (Message {m_id})"):
+                                show_action_source(full_chat_df, row)
 
             @st.fragment
             def render_interactive_questions_board(full_chat_df, user_scope):

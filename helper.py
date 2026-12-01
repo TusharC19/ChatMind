@@ -1214,16 +1214,36 @@ def generate_chat_digest(df, actionable_df=None, unanswered_df=None, action_stat
         done_count = 0
         for _, row in actionable_df.iterrows():
             m_id = int(row.get('message_id', 0))
-            is_done = action_status_dict.get(m_id, False)
+            row_status = str(row.get('status') or '').strip().lower()
+            is_done = bool(action_status_dict.get(m_id, False)) or row_status == 'completed'
             if is_done:
                 done_count += 1
-            status_icon = "✅ [DONE]" if is_done else "⏳ [PENDING]"
+            if is_done:
+                status_icon = "✅ [DONE]"
+            elif row_status == 'overdue':
+                status_icon = "🔴 [OVERDUE]"
+            elif row_status == 'uncertain':
+                status_icon = "❔ [UNCERTAIN]"
+            else:
+                status_icon = "⏳ [PENDING]"
+
             task_name = row.get('task') or row.get('message')
-            deadline = row.get('deadline') or 'Not specified'
-            owner = row.get('user', 'Anyone')
+            dl_text = row.get('deadline_text') or row.get('deadline')
+            norm_dl = row.get('normalized_deadline')
+            if dl_text and norm_dl and str(norm_dl) not in str(dl_text):
+                deadline = f"{dl_text} ({norm_dl})"
+            elif dl_text:
+                deadline = f"{dl_text} (unresolved)" if row.get('deadline_status') == 'unresolved' else str(dl_text)
+            else:
+                deadline = 'Not specified'
+
+            assigned_to = row.get('assigned_to')
+            requested_by = row.get('requested_by')
+            owner = assigned_to if assigned_to and str(assigned_to).lower() not in {'none', 'nan', ''} else 'unassigned'
+            req_part = f"Requested by: {requested_by} | " if requested_by and str(requested_by).lower() not in {'none', 'nan', ''} else ""
             prio = str(row.get('priority', 'medium')).upper()
             lines.append(f"{status_icon} *{task_name}*")
-            lines.append(f"   • Assigned / Spoken: {owner} | Priority: {prio} | Due: {deadline}")
+            lines.append(f"   • {req_part}Assigned to: {owner} | Priority: {prio} | Due: {deadline}")
         lines.append(f"\n📊 *Completion Rate:* {done_count}/{len(actionable_df)} items completed")
     else:
         lines.append("• No explicit action items recorded.")

@@ -121,6 +121,7 @@ def analyze_candidates(
 
                     continue
 
+                dl_text = getattr(ai_result, "deadline_text", None) or getattr(ai_result, "deadline", None)
                 results.append({
                     "message_id": message_id,
                     "date": candidate_row["date"],
@@ -136,7 +137,13 @@ def analyze_candidates(
                     "is_important": ai_result.is_important,
                     "type": ai_result.type,
                     "task": ai_result.task,
-                    "deadline": ai_result.deadline,
+                    "requested_by": getattr(ai_result, "requested_by", None),
+                    "assigned_to": getattr(ai_result, "assigned_to", None),
+                    "is_commitment": bool(getattr(ai_result, "is_commitment", False)),
+                    "deadline": getattr(ai_result, "deadline", None) or dl_text,
+                    "deadline_text": dl_text,
+                    "normalized_deadline": getattr(ai_result, "normalized_deadline", None),
+                    "status": getattr(ai_result, "status", "pending"),
                     "priority": ai_result.priority,
                     "confidence": ai_result.confidence,
                     "evidence": ai_result.evidence,

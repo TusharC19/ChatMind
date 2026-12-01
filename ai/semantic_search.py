@@ -255,7 +255,13 @@ class SemanticSearch:
         return {
             "type": row.get("type"),
             "task": row.get("task"),
+            "requested_by": row.get("requested_by"),
+            "assigned_to": row.get("assigned_to"),
+            "is_commitment": row.get("is_commitment"),
             "deadline": row.get("deadline"),
+            "deadline_text": row.get("deadline_text") or row.get("deadline"),
+            "normalized_deadline": row.get("normalized_deadline"),
+            "status": row.get("status"),
             "priority": row.get("priority"),
             "confidence": row.get("confidence"),
             "evidence": row.get("evidence"),
@@ -269,7 +275,10 @@ class SemanticSearch:
 
         searchable_parts = []
 
-        for field in ["type", "task", "deadline", "evidence"]:
+        for field in [
+            "type", "task", "requested_by", "assigned_to",
+            "deadline", "deadline_text", "normalized_deadline", "status", "evidence"
+        ]:
             value = ai_result.get(field)
             if value is not None and not pd.isna(value):
                 searchable_parts.append(str(value))
