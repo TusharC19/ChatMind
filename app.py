@@ -1368,7 +1368,7 @@ if uploaded_file is not None:
         cop_head1, cop_head2 = st.columns([3, 1], vertical_alignment="bottom")
         with cop_head1:
             st.title("💬 ChatMind Conversational Copilot")
-            st.caption("Multi-turn AI assistant grounded in semantic search and action intelligence.")
+            st.caption("Multi-turn AI assistant grounded in retrieved conversation evidence and extracted commitments.")
         with cop_head2:
             if st.button("🗑️ Clear Chat History", key="clear_copilot_chat"):
                 st.session_state.copilot_messages = []
@@ -1382,6 +1382,80 @@ if uploaded_file is not None:
                 ss = SemanticSearch()
                 ss.build_index(df, ai_results=st.session_state.ai_results)
                 st.session_state.semantic_search = ss
+
+        with st.expander("⚙️ Copilot Retrieval Scope (Optional)", expanded=False):
+            cop_f1, cop_f2 = st.columns(2)
+            with cop_f1:
+                copilot_participant = st.selectbox(
+                    "Filter by participant",
+                    options=["Overall"] + [u for u in df["user"].unique() if u != "group_notification"],
+                    key="copilot_participant_filter",
+                )
+            with cop_f2:
+                cop_min_d = df["only_date"].min()
+                cop_max_d = df["only_date"].max()
+                copilot_dates = st.date_input(
+                    "Filter date window",
+                    value=(cop_min_d, cop_max_d),
+                    min_value=cop_min_d,
+                    max_value=cop_max_d,
+                    key="copilot_date_filter",
+                )
+
+        cop_date_from = copilot_dates[0] if isinstance(copilot_dates, (tuple, list)) and len(copilot_dates) == 2 else None
+        cop_date_to = copilot_dates[1] if isinstance(copilot_dates, (tuple, list)) and len(copilot_dates) == 2 else None
+
+        def render_copilot_evidence(msg_data):
+            g_status = msg_data.get("grounding_status")
+            lim_note = msg_data.get("limitation_note")
+            claims = msg_data.get("claim_citations") or []
+            cits = msg_data.get("citations") or []
+
+            status_badge_map = {
+                "grounded": ":green-badge[Grounded in Cited Messages]",
+                "insufficient_evidence": ":orange-badge[Insufficient Evidence in Export]",
+                "offline_fallback": ":gray-badge[Offline / Excerpt Fallback]",
+                "quota_fallback": ":orange-badge[Quota Fallback (Excerpts Only)]",
+                "error_fallback": ":red-badge[AI Fallback (Excerpts Only)]",
+            }
+            if g_status in status_badge_map:
+                st.markdown(status_badge_map[g_status])
+            if lim_note:
+                st.caption(f"ℹ️ {lim_note}")
+
+            if claims:
+                with st.expander(f"🔎 Claim-Level Evidence Check ({len(claims)} claim(s))"):
+                    for cl in claims:
+                        ok_icon = "✅" if cl.get("supported") else "⚠️ Unverified"
+                        ids_str = ", ".join(f"Msg #{i}" for i in (cl.get("message_ids") or [])) or "No matching ID"
+                        st.markdown(f"- {ok_icon} **{cl.get('statement')}** *(Sources: {ids_str})*")
+
+            if cits:
+                cited_list = [c for c in cits if c.get("cited_in_answer")]
+                retrieved_only = [c for c in cits if not c.get("cited_in_answer")]
+                label_count = len(cited_list) if cited_list else len(cits)
+                expander_label = (
+                    f"📚 Source Messages ({len(cited_list)} cited, {len(retrieved_only)} additional context)"
+                    if cited_list
+                    else f"📚 Retrieved Context Excerpts ({label_count} — inspect directly)"
+                )
+                with st.expander(expander_label):
+                    if cited_list:
+                        st.markdown("**Cited in Answer:**")
+                        for c in cited_list:
+                            st.markdown(
+                                f"• **[Msg #{c['message_id']}] {c['user']}** ({c['date']})  \n"
+                                f'> "{c["message"]}"'
+                            )
+                    if retrieved_only:
+                        st.markdown("**Retrieved Context (Reference Only):**")
+                        for c in retrieved_only:
+                            c_rel = c.get("relevance", 0)
+                            st.markdown(
+                                f"• **[Msg #{c['message_id']}] {c['user']}** ({c['date']}) - "
+                                f":blue-badge[{c_rel}% match]  \n"
+                                f'> "{c["message"]}"'
+                            )
 
         if not st.session_state.copilot_messages:
             st.write("💡 **Quick Questions to Ask:**")
@@ -1405,15 +1479,8 @@ if uploaded_file is not None:
         for msg in st.session_state.copilot_messages:
             with st.chat_message(msg["role"]):
                 st.markdown(msg["content"])
-                if msg.get("citations"):
-                    with st.expander(f"📚 Verified Sources ({len(msg['citations'])} citations)"):
-                        for c in msg["citations"]:
-                            c_rel = c.get("relevance", 0)
-                            st.markdown(
-                                f"• **[Msg #{c['message_id']}] {c['user']}** ({c['date']}) - "
-                                f':blue-badge[{c_rel}% match]  \n'
-                                f'> "{c["message"]}"'
-                            )
+                if msg["role"] == "assistant":
+                    render_copilot_evidence(msg)
 
         pending_query = st.session_state.pop("copilot_pending_query", None)
         user_input = st.chat_input("Ask anything about your conversation export...", submit_mode="disable")
@@ -1427,32 +1494,37 @@ if uploaded_file is not None:
                 st.markdown(active_query)
 
             with st.chat_message("assistant"):
-                with st.status(":shimmer[Searching conversation index and analyzing context...]", type="compact") as status:
+                with st.status(":shimmer[Searching conversation index and validating evidence...]", type="compact") as status:
                     copilot_res = ask_copilot(
                         query=active_query,
                         df=df,
                         semantic_search=st.session_state.semantic_search,
                         chat_history=st.session_state.copilot_messages[:-1],
-                        actionable_df=actionable_results if not actionable_results.empty else None
+                        actionable_df=actionable_results if not actionable_results.empty else None,
+                        participant=copilot_participant,
+                        date_from=cop_date_from,
+                        date_to=cop_date_to,
                     )
-                    status.update(label="Grounded answer synthesized", state="complete")
+                    status.update(
+                        label=(
+                            "Answer grounded in source evidence"
+                            if copilot_res.get("sufficient_evidence")
+                            else "Completed evidence check (insufficient match)"
+                        ),
+                        state="complete",
+                    )
 
                 st.markdown(copilot_res["answer"])
-                if copilot_res.get("citations"):
-                    with st.expander(f"📚 Verified Sources ({len(copilot_res['citations'])} citations)"):
-                        for c in copilot_res["citations"]:
-                            c_rel = c.get("relevance", 0)
-                            st.markdown(
-                                f"• **[Msg #{c['message_id']}] {c['user']}** ({c['date']}) - "
-                                f':blue-badge[{c_rel}% match]  \n'
-                                f'> "{c["message"]}"'
-                            )
+                render_copilot_evidence(copilot_res)
 
             st.session_state.copilot_messages.append(
                 {
                     "role": "assistant",
                     "content": copilot_res["answer"],
-                    "citations": copilot_res.get("citations", [])
+                    "citations": copilot_res.get("citations", []),
+                    "claim_citations": copilot_res.get("claim_citations", []),
+                    "grounding_status": copilot_res.get("grounding_status"),
+                    "limitation_note": copilot_res.get("limitation_note"),
                 }
             )
             st.rerun()

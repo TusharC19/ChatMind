@@ -171,7 +171,7 @@ class SemanticSearch:
         Build the semantic vector search index using FAISS (or keyword index fallback).
         ai_results is optional and will enrich results when available.
         """
-        self.messages = df.copy()
+        self.messages = df.reset_index(drop=True).copy()
 
         if ai_results is not None:
             self.ai_results = ai_results.copy()
@@ -238,6 +238,48 @@ class SemanticSearch:
 
         return context
 
+    def _matches_constraints(self, row, participant=None, date_from=None, date_to=None):
+        """Check optional participant and date range constraints against a message row."""
+        if participant and str(participant).strip() not in {"", "Overall"}:
+            if str(row.get("user", "")).strip().lower() != str(participant).strip().lower():
+                return False
+
+        if date_from is not None or date_to is not None:
+            msg_dt = pd.to_datetime(row.get("date"), errors="coerce")
+            if pd.isna(msg_dt):
+                return False
+            msg_date = msg_dt.date()
+            if date_from is not None:
+                from_dt = pd.to_datetime(date_from, errors="coerce")
+                if pd.notna(from_dt) and msg_date < from_dt.date():
+                    return False
+            if date_to is not None:
+                to_dt = pd.to_datetime(date_to, errors="coerce")
+                if pd.notna(to_dt) and msg_date > to_dt.date():
+                    return False
+
+        return True
+
+    def get_message_with_context(self, message_id):
+        """Fetch a specific message and its surrounding window by message_id."""
+        if self.messages is None or self.messages.empty:
+            return None
+        matches = self.messages.index[
+            self.messages["message_id"].astype(int) == int(message_id)
+        ].tolist()
+        if not matches:
+            return None
+        idx = matches[0]
+        row = self.messages.iloc[idx]
+        return {
+            "message_id": int(row["message_id"]),
+            "date": str(row["date"]),
+            "user": str(row["user"]),
+            "message": str(row["message"]),
+            "context": self._get_context(idx),
+            "ai_result": self._find_ai_result(int(row["message_id"])),
+        }
+
     def _find_ai_result(self, message_id):
         """Find AI-extracted metadata associated with a message ID."""
         if self.ai_results is None or self.ai_results.empty:
@@ -289,12 +331,14 @@ class SemanticSearch:
         ai_text = " ".join(searchable_parts)
         return self._keyword_score(query, ai_text)
 
-    def search(self, query, top_k=5):
+    def search(self, query, top_k=5, participant=None, date_from=None, date_to=None):
         """
         Hybrid search using:
         1. Semantic embedding similarity (when available)
-        2. Keyword overlap
+        2. Keyword overlap (message + participant)
         3. AI-extracted information (when available)
+
+        Supports optional participant and date range constraints.
         """
         if not self.is_indexed():
             raise RuntimeError("Search index has not been built yet.")
@@ -304,12 +348,20 @@ class SemanticSearch:
 
         ranked_results = []
         has_ai = self.ai_results is not None and not self.ai_results.empty
+        has_constraints = (
+            (participant and str(participant).strip() not in {"", "Overall"})
+            or date_from is not None
+            or date_to is not None
+        )
 
         # Vector search mode
         if self.model is not None and self.index is not None and faiss is not None:
-            candidate_k = min(
-                max(top_k * 4, 15),
+            # Expand candidate pool when participant/date constraints are active
+            # so matching messages inside the constrained slice aren't missed.
+            candidate_k = (
                 len(self.searchable_indices)
+                if has_constraints
+                else min(max(top_k * 4, 20), len(self.searchable_indices))
             )
 
             query_embedding = self.model.encode(
@@ -332,10 +384,18 @@ class SemanticSearch:
                     continue
 
                 original_index = self.searchable_indices[vector_index]
-                message = self.searchable_texts[vector_index]
-
-                keyword_score = self._keyword_score(query, message)
                 row = self.messages.iloc[original_index]
+
+                if not self._matches_constraints(
+                    row,
+                    participant=participant,
+                    date_from=date_from,
+                    date_to=date_to,
+                ):
+                    continue
+
+                message = self.searchable_texts[vector_index]
+                keyword_score = self._keyword_score(query, f"{row['user']} {message}")
                 message_id = int(row["message_id"])
 
                 ai_result = self._find_ai_result(message_id)
@@ -375,9 +435,18 @@ class SemanticSearch:
             # High-performance keyword & lexical scoring fallback
             for idx, message in zip(self.searchable_indices, self.searchable_texts):
                 row = self.messages.iloc[idx]
+
+                if not self._matches_constraints(
+                    row,
+                    participant=participant,
+                    date_from=date_from,
+                    date_to=date_to,
+                ):
+                    continue
+
                 message_id = int(row["message_id"])
 
-                keyword_score = self._keyword_score(query, message)
+                keyword_score = self._keyword_score(query, f"{row['user']} {message}")
                 ai_result = self._find_ai_result(message_id)
                 ai_score = self._ai_relevance_score(query, ai_result) if has_ai else 0.0
 
