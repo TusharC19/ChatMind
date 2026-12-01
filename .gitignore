@@ -26,3 +26,6 @@ venv/
 # Local user feedback logs (may contain user annotations)
 feedback_logs/
 *.jsonl
+
+# Generated evaluation plot images
+evaluation/plots/

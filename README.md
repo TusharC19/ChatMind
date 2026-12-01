@@ -633,10 +633,16 @@ python -m unittest test_files/test_commitment_intelligence.py test_files/test_gr
 
 ### Running the Synthetic Evaluation Benchmark
 
-Run the deterministic offline evaluation (Precision, Recall, F1, Evidence Support, Question Detection, and Retrieval Recall@3/MRR on `evaluation/synthetic_eval_dataset.json`, zero API calls):
+Run the deterministic offline evaluation (Precision, Recall, F1, Evidence Support, Question Detection, Confusion Matrices, and Retrieval Recall@3/MRR on `evaluation/synthetic_eval_dataset.json`, zero API calls):
 
 ```bash
 python -m evaluation.run_evaluation
+```
+
+To generate and save PNG Confusion Matrices (`confusion_matrices.png`) and Precision/Recall/F1 testing graphs (`metrics_charts.png`) in `evaluation/plots/`:
+
+```bash
+python -m evaluation.run_evaluation --plots
 ```
 
 To optionally run live Gemini extraction against the synthetic benchmark (requires `GEMINI_API_KEY`):

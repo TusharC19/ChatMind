@@ -18,7 +18,12 @@ from ai.commitment_utils import (
 from ai.semantic_search import SemanticSearch
 from ai.storyline_detector import detect_storylines, filter_storylines
 from ai.copilot import ask_copilot, get_suggested_prompts
-from ai.evaluation import format_evaluation_report, run_benchmark
+from ai.evaluation import (
+    build_confusion_matrices_figure,
+    build_metrics_charts_figure,
+    format_evaluation_report,
+    run_benchmark,
+)
 from ai.feedback import VALID_FEEDBACK_LABELS, load_feedback, save_feedback, summarize_feedback
 
 
@@ -754,6 +759,22 @@ if uploaded_file is not None:
                     [{"Category": k, "Count": v} for k, v in fb_summary["counts"].items()]
                 )
                 st.dataframe(fb_df, hide_index=True, width="stretch")
+
+            eval_report = st.session_state.get("last_eval_report")
+            if eval_report:
+                st.divider()
+                chart_tab_cm, chart_tab_bars = st.tabs([
+                    "🟦 Confusion Matrices",
+                    "📈 Precision / Recall / F1 Charts",
+                ])
+                with chart_tab_cm:
+                    cm_fig = build_confusion_matrices_figure(eval_report)
+                    st.pyplot(cm_fig, clear_figure=True)
+                    plt.close(cm_fig)
+                with chart_tab_bars:
+                    bars_fig = build_metrics_charts_figure(eval_report)
+                    st.pyplot(bars_fig, clear_figure=True)
+                    plt.close(bars_fig)
 
 
         # ==============================================

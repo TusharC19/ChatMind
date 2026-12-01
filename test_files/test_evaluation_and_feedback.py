@@ -7,8 +7,10 @@ import pandas as pd
 from ai.evaluation import (
     build_chat_dataframe,
     compute_binary_metrics,
+    compute_confusion_matrix,
     evaluate_extraction_results,
     format_evaluation_report,
+    generate_evaluation_charts,
     load_evaluation_dataset,
     run_benchmark,
 )
@@ -112,6 +114,33 @@ class TestEvaluationAndFeedback(unittest.TestCase):
             self.assertEqual(summary["reviewed_items"], 4)
             self.assertAlmostEqual(summary["correct_rate"], 0.25)
             self.assertEqual(summary["counts"]["missing action"], 1)
+
+    def test_confusion_matrices_and_plot_generation(self):
+        cm = compute_confusion_matrix(
+            ["task", "request", "none", "task"],
+            ["task", "task", "none", "deadline"],
+            labels=["task", "request", "deadline", "none"],
+        )
+        self.assertEqual(cm["total"], 4)
+        # actual 'task' -> predicted 'task':1, 'deadline':1
+        self.assertEqual(cm["matrix"][0], [1, 0, 1, 0])
+        # actual 'request' -> predicted 'task':1
+        self.assertEqual(cm["matrix"][1], [1, 0, 0, 0])
+
+        report = run_benchmark(mode="deterministic", use_vector_model=False)
+        self.assertEqual(report["candidate_filter"]["confusion_matrix"]["total"], 20)
+        self.assertEqual(report["extraction"]["type_confusion_matrix"]["total"], 20)
+        self.assertEqual(report["questions"]["status_confusion_matrix"]["total"], 5)
+
+        report_text = format_evaluation_report(report)
+        self.assertIn("Extraction Type Confusion Matrix", report_text)
+        self.assertIn("Question Status Confusion Matrix", report_text)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            paths = generate_evaluation_charts(report, output_dir=tmpdir)
+            for key in ("confusion_matrices_path", "metrics_charts_path"):
+                self.assertTrue(os.path.exists(paths[key]))
+                self.assertGreater(os.path.getsize(paths[key]), 1000)
 
 
 if __name__ == "__main__":
