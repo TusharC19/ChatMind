@@ -571,10 +571,31 @@ Find:
 
 ------------------------------------------------------------------------
 
-## 🧪 Testing
+## 🧪 Testing & Evaluation
 
-The project includes separate components for testing different parts of
-the pipeline.
+The project includes separate components for testing and benchmarking the pipeline.
+
+### Running Unit Tests
+
+```bash
+python -m unittest test_files/test_commitment_intelligence.py test_files/test_grounded_copilot.py test_files/test_evaluation_and_feedback.py -v
+```
+
+### Running the Synthetic Evaluation Benchmark
+
+Run the deterministic offline evaluation (Precision, Recall, F1, Evidence Support, Question Detection, and Retrieval Recall@3/MRR on `evaluation/synthetic_eval_dataset.json`, zero API calls):
+
+```bash
+python -m evaluation.run_evaluation
+```
+
+To optionally run live Gemini extraction against the synthetic benchmark (requires `GEMINI_API_KEY`):
+
+```bash
+python -m evaluation.run_evaluation --mode live
+```
+
+Note: The synthetic dataset contains 20 representative messages and 5 QA queries; it validates pipeline behavior and regression safety rather than claiming production-scale accuracy.
 
 The AI pipeline has been tested during development using exported WhatsApp conversations. A synthetic example of the expected result is:
 

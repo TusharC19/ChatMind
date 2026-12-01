@@ -22,3 +22,7 @@ venv/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local user feedback logs (may contain user annotations)
+feedback_logs/
+*.jsonl

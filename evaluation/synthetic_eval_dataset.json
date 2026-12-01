@@ -1,0 +1,651 @@
+{
+  "metadata": {
+    "name": "ChatMind Synthetic Evaluation Dataset v1",
+    "description": "Synthetic anonymized WhatsApp-like messages covering English and Hinglish tasks, requests, commitments, suggestions, relative/ambiguous deadlines, decisions, duplicates, unanswered questions, and negative noise.",
+    "is_synthetic": true,
+    "reference_date": "2026-10-12",
+    "limitations": [
+      "Small synthetic benchmark (20 messages, 5 QA queries); not proof of production accuracy across unseen WhatsApp exports.",
+      "Deterministic fixture mode validates candidate filtering, postprocessing, date/assignee normalization, deduplication, question detection, and keyword/hybrid retrieval without paid API calls."
+    ]
+  },
+  "messages": [
+    {
+      "message_id": 1,
+      "date": "2026-10-12 09:00:00",
+      "user": "Aarav",
+      "message": "good morning",
+      "case_tag": "noise_greeting",
+      "expected": {
+        "is_candidate": false,
+        "is_important": false,
+        "type": "none",
+        "requested_by": null,
+        "assigned_to": "unassigned",
+        "is_commitment": false,
+        "deadline_text": null,
+        "normalized_deadline": null,
+        "is_question": false,
+        "is_answered": false
+      }
+    },
+    {
+      "message_id": 2,
+      "date": "2026-10-12 09:05:00",
+      "user": "Aarav",
+      "message": "I will upload the sprint report tomorrow.",
+      "case_tag": "explicit_task_and_assignee",
+      "expected": {
+        "is_candidate": true,
+        "is_important": true,
+        "type": "task",
+        "task": "Upload the sprint report",
+        "requested_by": null,
+        "assigned_to": "Aarav",
+        "is_commitment": true,
+        "deadline_text": "tomorrow",
+        "normalized_deadline": "2026-10-13",
+        "evidence_substring": "upload the sprint report tomorrow",
+        "is_question": false,
+        "is_answered": false
+      }
+    },
+    {
+      "message_id": 3,
+      "date": "2026-10-12 09:07:00",
+      "user": "Priya",
+      "message": "Can someone please check the deployment logs?",
+      "case_tag": "request_without_assignee",
+      "expected": {
+        "is_candidate": true,
+        "is_important": true,
+        "type": "request",
+        "task": "Check the deployment logs",
+        "requested_by": "Priya",
+        "assigned_to": "unassigned",
+        "is_commitment": false,
+        "deadline_text": null,
+        "normalized_deadline": null,
+        "evidence_substring": "check the deployment logs",
+        "is_question": true,
+        "is_answered": true
+      }
+    },
+    {
+      "message_id": 4,
+      "date": "2026-10-12 09:09:00",
+      "user": "Rohan",
+      "message": "I'll check the logs and fix the auth bug tonight.",
+      "case_tag": "explicit_commitment",
+      "expected": {
+        "is_candidate": true,
+        "is_important": true,
+        "type": "task",
+        "task": "Check logs and fix the auth bug",
+        "requested_by": null,
+        "assigned_to": "Rohan",
+        "is_commitment": true,
+        "deadline_text": "tonight",
+        "normalized_deadline": "2026-10-12",
+        "evidence_substring": "fix the auth bug tonight",
+        "is_question": false,
+        "is_answered": false
+      }
+    },
+    {
+      "message_id": 5,
+      "date": "2026-10-12 09:12:00",
+      "user": "Meera",
+      "message": "Maybe we could try adding Redis caching later if needed.",
+      "case_tag": "suggestion_not_commitment",
+      "expected": {
+        "is_candidate": false,
+        "is_important": false,
+        "type": "none",
+        "requested_by": null,
+        "assigned_to": "unassigned",
+        "is_commitment": false,
+        "deadline_text": null,
+        "normalized_deadline": null,
+        "is_question": false,
+        "is_answered": false
+      }
+    },
+    {
+      "message_id": 6,
+      "date": "2026-10-12 09:15:00",
+      "user": "Meera",
+      "message": "Please submit the lab sheet kal.",
+      "case_tag": "relative_deadline_hinglish",
+      "expected": {
+        "is_candidate": true,
+        "is_important": true,
+        "type": "deadline",
+        "task": "Submit the lab sheet",
+        "requested_by": "Meera",
+        "assigned_to": "unassigned",
+        "is_commitment": false,
+        "deadline_text": "kal",
+        "normalized_deadline": "2026-10-13",
+        "evidence_substring": "submit the lab sheet kal",
+        "is_question": false,
+        "is_answered": false
+      }
+    },
+    {
+      "message_id": 7,
+      "date": "2026-10-12 09:18:00",
+      "user": "Priya",
+      "message": "We should review the demo slides on Friday.",
+      "case_tag": "ambiguous_deadline",
+      "expected": {
+        "is_candidate": true,
+        "is_important": true,
+        "type": "deadline",
+        "task": "Review the demo slides",
+        "requested_by": null,
+        "assigned_to": "unassigned",
+        "is_commitment": false,
+        "deadline_text": "Friday",
+        "normalized_deadline": null,
+        "evidence_substring": "review the demo slides on Friday",
+        "is_question": false,
+        "is_answered": false
+      }
+    },
+    {
+      "message_id": 8,
+      "date": "2026-10-12 09:22:00",
+      "user": "Rohan",
+      "message": "Okay, finalized: we will use PostgreSQL for the backend.",
+      "case_tag": "decision",
+      "expected": {
+        "is_candidate": true,
+        "is_important": true,
+        "type": "decision",
+        "task": "Use PostgreSQL for the backend",
+        "requested_by": null,
+        "assigned_to": "unassigned",
+        "is_commitment": false,
+        "deadline_text": null,
+        "normalized_deadline": null,
+        "evidence_substring": "finalized: we will use PostgreSQL",
+        "is_question": false,
+        "is_answered": false
+      }
+    },
+    {
+      "message_id": 9,
+      "date": "2026-10-12 09:25:00",
+      "user": "Aarav",
+      "message": "Reminder, I will upload the sprint report tomorrow.",
+      "case_tag": "duplicate_repeated_action",
+      "expected": {
+        "is_candidate": true,
+        "is_important": true,
+        "type": "task",
+        "task": "Upload the sprint report",
+        "requested_by": null,
+        "assigned_to": "Aarav",
+        "is_commitment": true,
+        "deadline_text": "tomorrow",
+        "normalized_deadline": "2026-10-13",
+        "is_duplicate_of": 2,
+        "evidence_substring": "upload the sprint report tomorrow",
+        "is_question": false,
+        "is_answered": false
+      }
+    },
+    {
+      "message_id": 10,
+      "date": "2026-10-12 09:30:00",
+      "user": "Kabir",
+      "message": "Kal notes mang kar bhej dunga bhai.",
+      "case_tag": "hinglish_wording",
+      "expected": {
+        "is_candidate": true,
+        "is_important": true,
+        "type": "task",
+        "task": "Get notes and send them tomorrow",
+        "requested_by": null,
+        "assigned_to": "Kabir",
+        "is_commitment": true,
+        "deadline_text": "Kal",
+        "normalized_deadline": "2026-10-13",
+        "evidence_substring": "Kal notes mang kar bhej dunga",
+        "is_question": false,
+        "is_answered": false
+      }
+    },
+    {
+      "message_id": 11,
+      "date": "2026-10-12 09:35:00",
+      "user": "Meera",
+      "message": "Did anyone book the seminar room for Monday?",
+      "case_tag": "unanswered_question",
+      "expected": {
+        "is_candidate": false,
+        "is_important": false,
+        "type": "none",
+        "requested_by": null,
+        "assigned_to": "unassigned",
+        "is_commitment": false,
+        "deadline_text": null,
+        "normalized_deadline": null,
+        "is_question": true,
+        "is_answered": false
+      }
+    },
+    {
+      "message_id": 12,
+      "date": "2026-10-12 09:37:00",
+      "user": "Priya",
+      "message": "Which dataset version are we submitting?",
+      "case_tag": "question_followed_by_unrelated_message",
+      "expected": {
+        "is_candidate": false,
+        "is_important": false,
+        "type": "none",
+        "requested_by": null,
+        "assigned_to": "unassigned",
+        "is_commitment": false,
+        "deadline_text": null,
+        "normalized_deadline": null,
+        "is_question": true,
+        "is_answered": false
+      }
+    },
+    {
+      "message_id": 13,
+      "date": "2026-10-12 09:38:00",
+      "user": "Kabir",
+      "message": "Haha nice lunch today!",
+      "case_tag": "unrelated_chatter_after_question",
+      "expected": {
+        "is_candidate": false,
+        "is_important": false,
+        "type": "none",
+        "requested_by": null,
+        "assigned_to": "unassigned",
+        "is_commitment": false,
+        "deadline_text": null,
+        "normalized_deadline": null,
+        "is_question": false,
+        "is_answered": false
+      }
+    },
+    {
+      "message_id": 14,
+      "date": "2026-10-12 09:40:00",
+      "user": "Aarav",
+      "message": "ok",
+      "case_tag": "noise_acknowledgment",
+      "expected": {
+        "is_candidate": false,
+        "is_important": false,
+        "type": "none",
+        "requested_by": null,
+        "assigned_to": "unassigned",
+        "is_commitment": false,
+        "deadline_text": null,
+        "normalized_deadline": null,
+        "is_question": false,
+        "is_answered": false
+      }
+    },
+    {
+      "message_id": 15,
+      "date": "2026-10-12 09:42:00",
+      "user": "Rohan",
+      "message": "Priya mentioned the benchmark doc earlier.",
+      "case_tag": "mentioned_person_not_assignee",
+      "expected": {
+        "is_candidate": false,
+        "is_important": false,
+        "type": "none",
+        "requested_by": null,
+        "assigned_to": "unassigned",
+        "is_commitment": false,
+        "deadline_text": null,
+        "normalized_deadline": null,
+        "is_question": false,
+        "is_answered": false
+      }
+    },
+    {
+      "message_id": 16,
+      "date": "2026-10-12 09:45:00",
+      "user": "Priya",
+      "message": "Please share the API contract parso.",
+      "case_tag": "parso_relative_deadline",
+      "expected": {
+        "is_candidate": true,
+        "is_important": true,
+        "type": "request",
+        "task": "Share the API contract",
+        "requested_by": "Priya",
+        "assigned_to": "unassigned",
+        "is_commitment": false,
+        "deadline_text": "parso",
+        "normalized_deadline": "2026-10-14",
+        "evidence_substring": "share the API contract parso",
+        "is_question": false,
+        "is_answered": false
+      }
+    },
+    {
+      "message_id": 17,
+      "date": "2026-10-12 09:50:00",
+      "user": "Aarav",
+      "message": "What time is the client demo?",
+      "case_tag": "answered_question",
+      "expected": {
+        "is_candidate": false,
+        "is_important": false,
+        "type": "none",
+        "requested_by": null,
+        "assigned_to": "unassigned",
+        "is_commitment": false,
+        "deadline_text": null,
+        "normalized_deadline": null,
+        "is_question": true,
+        "is_answered": true
+      }
+    },
+    {
+      "message_id": 18,
+      "date": "2026-10-12 09:51:00",
+      "user": "Meera",
+      "message": "Client demo is at 4 PM on 2026-10-15.",
+      "case_tag": "explicit_date_answer",
+      "expected": {
+        "is_candidate": true,
+        "is_important": true,
+        "type": "information",
+        "task": null,
+        "requested_by": null,
+        "assigned_to": "unassigned",
+        "is_commitment": false,
+        "deadline_text": "2026-10-15",
+        "normalized_deadline": "2026-10-15",
+        "evidence_substring": "Client demo is at 4 PM on 2026-10-15",
+        "is_question": false,
+        "is_answered": false
+      }
+    },
+    {
+      "message_id": 19,
+      "date": "2026-10-12 09:55:00",
+      "user": "Meera",
+      "message": "I will prepare the final presentation deck by 2026-10-16.",
+      "case_tag": "explicit_iso_commitment",
+      "expected": {
+        "is_candidate": true,
+        "is_important": true,
+        "type": "task",
+        "task": "Prepare the final presentation deck",
+        "requested_by": null,
+        "assigned_to": "Meera",
+        "is_commitment": true,
+        "deadline_text": "2026-10-16",
+        "normalized_deadline": "2026-10-16",
+        "evidence_substring": "prepare the final presentation deck by 2026-10-16",
+        "is_question": false,
+        "is_answered": false
+      }
+    },
+    {
+      "message_id": 20,
+      "date": "2026-10-12 10:00:00",
+      "user": "Kabir",
+      "message": "Can you verify the unit tests?",
+      "case_tag": "request_question",
+      "expected": {
+        "is_candidate": true,
+        "is_important": true,
+        "type": "request",
+        "task": "Verify the unit tests",
+        "requested_by": "Kabir",
+        "assigned_to": "unassigned",
+        "is_commitment": false,
+        "deadline_text": null,
+        "normalized_deadline": null,
+        "evidence_substring": "verify the unit tests",
+        "is_question": true,
+        "is_answered": false
+      }
+    }
+  ],
+  "deterministic_model_fixture": [
+    {
+      "message_id": 2,
+      "is_important": true,
+      "type": "task",
+      "task": "Upload the sprint report",
+      "requested_by": null,
+      "assigned_to": "Aarav",
+      "is_commitment": true,
+      "deadline": "tomorrow",
+      "deadline_text": "tomorrow",
+      "normalized_deadline": "2026-10-13",
+      "status": "pending",
+      "priority": "high",
+      "confidence": 0.95,
+      "evidence": "I will upload the sprint report tomorrow."
+    },
+    {
+      "message_id": 3,
+      "is_important": true,
+      "type": "request",
+      "task": "Check the deployment logs",
+      "requested_by": "Priya",
+      "assigned_to": "unassigned",
+      "is_commitment": false,
+      "deadline": null,
+      "deadline_text": null,
+      "normalized_deadline": null,
+      "status": "pending",
+      "priority": "medium",
+      "confidence": 0.92,
+      "evidence": "Can someone please check the deployment logs?"
+    },
+    {
+      "message_id": 4,
+      "is_important": true,
+      "type": "task",
+      "task": "Check logs and fix the auth bug",
+      "requested_by": null,
+      "assigned_to": "Rohan",
+      "is_commitment": true,
+      "deadline": "tonight",
+      "deadline_text": "tonight",
+      "normalized_deadline": "2026-10-12",
+      "status": "pending",
+      "priority": "high",
+      "confidence": 0.96,
+      "evidence": "I'll check the logs and fix the auth bug tonight."
+    },
+    {
+      "message_id": 5,
+      "is_important": false,
+      "type": "none",
+      "task": null,
+      "requested_by": null,
+      "assigned_to": "unassigned",
+      "is_commitment": true,
+      "deadline": null,
+      "deadline_text": null,
+      "normalized_deadline": null,
+      "status": "uncertain",
+      "priority": "low",
+      "confidence": 0.4,
+      "evidence": null
+    },
+    {
+      "message_id": 6,
+      "is_important": true,
+      "type": "deadline",
+      "task": "Submit the lab sheet",
+      "requested_by": "Meera",
+      "assigned_to": "unassigned",
+      "is_commitment": false,
+      "deadline": "kal",
+      "deadline_text": "kal",
+      "normalized_deadline": "2026-10-13",
+      "status": "pending",
+      "priority": "high",
+      "confidence": 0.93,
+      "evidence": "Please submit the lab sheet kal."
+    },
+    {
+      "message_id": 7,
+      "is_important": true,
+      "type": "deadline",
+      "task": "Review the demo slides",
+      "requested_by": null,
+      "assigned_to": "unassigned",
+      "is_commitment": false,
+      "deadline": "Friday",
+      "deadline_text": "Friday",
+      "normalized_deadline": "2026-10-16",
+      "status": "pending",
+      "priority": "medium",
+      "confidence": 0.85,
+      "evidence": "We should review the demo slides on Friday."
+    },
+    {
+      "message_id": 8,
+      "is_important": true,
+      "type": "decision",
+      "task": "Use PostgreSQL for the backend",
+      "requested_by": null,
+      "assigned_to": "unassigned",
+      "is_commitment": false,
+      "deadline": null,
+      "deadline_text": null,
+      "normalized_deadline": null,
+      "status": "pending",
+      "priority": "medium",
+      "confidence": 0.94,
+      "evidence": "Okay, finalized: we will use PostgreSQL for the backend."
+    },
+    {
+      "message_id": 9,
+      "is_important": true,
+      "type": "task",
+      "task": "Upload the sprint report",
+      "requested_by": null,
+      "assigned_to": "Aarav",
+      "is_commitment": true,
+      "deadline": "tomorrow",
+      "deadline_text": "tomorrow",
+      "normalized_deadline": "2026-10-13",
+      "status": "pending",
+      "priority": "medium",
+      "confidence": 0.85,
+      "evidence": "Reminder, I will upload the sprint report tomorrow."
+    },
+    {
+      "message_id": 10,
+      "is_important": true,
+      "type": "task",
+      "task": "Get notes and send them tomorrow",
+      "requested_by": null,
+      "assigned_to": "Kabir",
+      "is_commitment": true,
+      "deadline": "Kal",
+      "deadline_text": "Kal",
+      "normalized_deadline": "2026-10-13",
+      "status": "pending",
+      "priority": "medium",
+      "confidence": 0.91,
+      "evidence": "Kal notes mang kar bhej dunga bhai."
+    },
+    {
+      "message_id": 16,
+      "is_important": true,
+      "type": "request",
+      "task": "Share the API contract",
+      "requested_by": "Priya",
+      "assigned_to": "unassigned",
+      "is_commitment": false,
+      "deadline": "parso",
+      "deadline_text": "parso",
+      "normalized_deadline": "2026-10-14",
+      "status": "pending",
+      "priority": "medium",
+      "confidence": 0.90,
+      "evidence": "Please share the API contract parso."
+    },
+    {
+      "message_id": 18,
+      "is_important": true,
+      "type": "information",
+      "task": null,
+      "requested_by": null,
+      "assigned_to": "unassigned",
+      "is_commitment": false,
+      "deadline": "2026-10-15",
+      "deadline_text": "2026-10-15",
+      "normalized_deadline": "2026-10-15",
+      "status": "uncertain",
+      "priority": "low",
+      "confidence": 0.90,
+      "evidence": "Client demo is at 4 PM on 2026-10-15."
+    },
+    {
+      "message_id": 19,
+      "is_important": true,
+      "type": "task",
+      "task": "Prepare the final presentation deck",
+      "requested_by": null,
+      "assigned_to": "Meera",
+      "is_commitment": true,
+      "deadline": "2026-10-16",
+      "deadline_text": "2026-10-16",
+      "normalized_deadline": "2026-10-16",
+      "status": "pending",
+      "priority": "high",
+      "confidence": 0.96,
+      "evidence": "I will prepare the final presentation deck by 2026-10-16."
+    },
+    {
+      "message_id": 20,
+      "is_important": true,
+      "type": "request",
+      "task": "Verify the unit tests",
+      "requested_by": "Kabir",
+      "assigned_to": "unassigned",
+      "is_commitment": false,
+      "deadline": null,
+      "deadline_text": null,
+      "normalized_deadline": null,
+      "status": "pending",
+      "priority": "medium",
+      "confidence": 0.89,
+      "evidence": "Can you verify the unit tests?"
+    }
+  ],
+  "retrieval_queries": [
+    {
+      "query": "Who is uploading the sprint report?",
+      "expected_message_ids": [2, 9]
+    },
+    {
+      "query": "Which database was finalized for the backend?",
+      "expected_message_ids": [8]
+    },
+    {
+      "query": "When is the client demo?",
+      "expected_message_ids": [18, 17]
+    },
+    {
+      "query": "Who committed to fixing the auth bug?",
+      "expected_message_ids": [4]
+    },
+    {
+      "query": "notes bhej dunga kal",
+      "expected_message_ids": [10]
+    }
+  ]
+}

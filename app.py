@@ -18,6 +18,8 @@ from ai.commitment_utils import (
 from ai.semantic_search import SemanticSearch
 from ai.storyline_detector import detect_storylines, filter_storylines
 from ai.copilot import ask_copilot, get_suggested_prompts
+from ai.evaluation import format_evaluation_report, run_benchmark
+from ai.feedback import VALID_FEEDBACK_LABELS, load_feedback, save_feedback, summarize_feedback
 
 
 def show_action_source(df, row):
@@ -716,6 +718,45 @@ if uploaded_file is not None:
 
 
         # ==============================================
+        # SYNTHETIC BENCHMARK & FEEDBACK REVIEW
+        # ==============================================
+
+        with st.expander("📊 Evaluation Benchmark & Local Feedback", expanded=False):
+            eval_col, fb_col = st.columns(2)
+            with eval_col:
+                st.markdown("**Offline Synthetic Benchmark (0 API calls)**")
+                st.caption(
+                    "Measures Precision, Recall, F1, Evidence Support, and Retrieval "
+                    "on the version-controlled synthetic benchmark dataset."
+                )
+                if st.button("▶ Run Synthetic Benchmark", key="run_synth_benchmark_btn"):
+                    with st.spinner("Running offline evaluation suite..."):
+                        st.session_state.last_eval_report = run_benchmark(mode="deterministic")
+
+                eval_report = st.session_state.get("last_eval_report")
+                if eval_report:
+                    ext = eval_report["extraction"]
+                    ov = ext["overall_actionable"]
+                    m1, m2, m3 = st.columns(3)
+                    m1.metric("Action F1", f"{ov['f1']:.2f}")
+                    m2.metric("Evidence Support", f"{ext['evidence_support_rate']*100:.0f}%")
+                    m3.metric("Retrieval Recall@3", f"{eval_report['retrieval']['recall_at_k']:.2f}")
+                    st.code(format_evaluation_report(eval_report), language="text")
+
+            with fb_col:
+                st.markdown("**Local User Feedback Summary**")
+                fb_records = load_feedback()
+                fb_summary = summarize_feedback(fb_records)
+                st.caption(f"Total local feedback entries: **{fb_summary['total']}** (stored locally in `feedback_logs/`)")
+                if fb_summary["correct_rate"] is not None:
+                    st.metric("Estimated Accuracy (from reviewed items)", f"{fb_summary['correct_rate']*100:.1f}%")
+                fb_df = pd.DataFrame(
+                    [{"Category": k, "Count": v} for k, v in fb_summary["counts"].items()]
+                )
+                st.dataframe(fb_df, hide_index=True, width="stretch")
+
+
+        # ==============================================
         # DISPLAY AI RESULTS
         # ==============================================
 
@@ -1069,7 +1110,7 @@ if uploaded_file is not None:
                                 key=f"ics_btn_{m_id}"
                             )
 
-                        edit_col, src_col = st.columns(2)
+                        edit_col, fb_card_col, src_col = st.columns([1.2, 1.1, 1])
                         with edit_col:
                             with st.expander("✏️ Correct Assignee / Deadline / Status"):
                                 assignee_options = [UNASSIGNED_VALUE] + participants
@@ -1130,9 +1171,56 @@ if uploaded_file is not None:
                                         f"Status: `{row.get('ai_status')}`"
                                     )
 
+                        with fb_card_col:
+                            with st.expander("💬 Feedback"):
+                                card_fb_options = [lbl for lbl in VALID_FEEDBACK_LABELS if lbl != "missing action"]
+                                selected_fb = st.selectbox(
+                                    "Rate extraction",
+                                    options=card_fb_options,
+                                    key=f"fb_sel_{m_id}",
+                                )
+                                fb_note = st.text_input(
+                                    "Note (optional)",
+                                    key=f"fb_note_{m_id}",
+                                    placeholder="Why was this right/wrong?",
+                                )
+                                if st.button("Save Feedback", key=f"fb_btn_{m_id}"):
+                                    save_feedback(
+                                        label=selected_fb,
+                                        target_type="action",
+                                        message_id=m_id,
+                                        predicted_type=row.get("type"),
+                                        predicted_assigned_to=assigned_to,
+                                        predicted_deadline=norm_dl or dl_text,
+                                        note=fb_note,
+                                    )
+                                    st.success(f"Saved: {selected_fb}")
+
                         with src_col:
                             with st.expander(f"🔎 Source Context (Message {m_id})"):
                                 show_action_source(full_chat_df, row)
+
+                with st.expander("➕ Report Missing Action"):
+                    miss_msg_id = st.number_input(
+                        "Source Message ID (optional, 0 if unknown)",
+                        min_value=0,
+                        step=1,
+                        value=0,
+                        key="missing_action_msg_id",
+                    )
+                    miss_note = st.text_input(
+                        "What action or commitment was missed?",
+                        key="missing_action_note",
+                        placeholder="Brief summary of missed commitment or deadline",
+                    )
+                    if st.button("Log Missing Action", key="save_missing_action_btn"):
+                        save_feedback(
+                            label="missing action",
+                            target_type="missing_action",
+                            message_id=int(miss_msg_id) if miss_msg_id > 0 else None,
+                            note=miss_note or "User flagged missing action",
+                        )
+                        st.success("Missing action feedback saved locally.")
 
             @st.fragment
             def render_interactive_questions_board(full_chat_df, user_scope):
@@ -1405,7 +1493,7 @@ if uploaded_file is not None:
         cop_date_from = copilot_dates[0] if isinstance(copilot_dates, (tuple, list)) and len(copilot_dates) == 2 else None
         cop_date_to = copilot_dates[1] if isinstance(copilot_dates, (tuple, list)) and len(copilot_dates) == 2 else None
 
-        def render_copilot_evidence(msg_data):
+        def render_copilot_evidence(msg_data, key_prefix="msg"):
             g_status = msg_data.get("grounding_status")
             lim_note = msg_data.get("limitation_note")
             claims = msg_data.get("claim_citations") or []
@@ -1457,6 +1545,16 @@ if uploaded_file is not None:
                                 f'> "{c["message"]}"'
                             )
 
+            fb_c1, fb_c2, _ = st.columns([1, 1, 4])
+            with fb_c1:
+                if st.button("👍 Accurate", key=f"cop_fb_ok_{key_prefix}"):
+                    save_feedback(label="correct", target_type="copilot", note=f"status={g_status}")
+                    st.toast("Saved feedback: correct")
+            with fb_c2:
+                if st.button("👎 Inaccurate", key=f"cop_fb_bad_{key_prefix}"):
+                    save_feedback(label="incorrect", target_type="copilot", note=f"status={g_status}")
+                    st.toast("Saved feedback: incorrect")
+
         if not st.session_state.copilot_messages:
             st.write("💡 **Quick Questions to Ask:**")
             starters = get_suggested_prompts(df, actionable_results)
@@ -1476,11 +1574,11 @@ if uploaded_file is not None:
                     st.session_state.copilot_pending_query = starters[3]
                     st.rerun()
 
-        for msg in st.session_state.copilot_messages:
+        for idx, msg in enumerate(st.session_state.copilot_messages):
             with st.chat_message(msg["role"]):
                 st.markdown(msg["content"])
                 if msg["role"] == "assistant":
-                    render_copilot_evidence(msg)
+                    render_copilot_evidence(msg, key_prefix=f"hist_{idx}")
 
         pending_query = st.session_state.pop("copilot_pending_query", None)
         user_input = st.chat_input("Ask anything about your conversation export...", submit_mode="disable")
@@ -1515,7 +1613,7 @@ if uploaded_file is not None:
                     )
 
                 st.markdown(copilot_res["answer"])
-                render_copilot_evidence(copilot_res)
+                render_copilot_evidence(copilot_res, key_prefix=f"live_{len(st.session_state.copilot_messages)}")
 
             st.session_state.copilot_messages.append(
                 {
