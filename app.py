@@ -1099,16 +1099,24 @@ if uploaded_file is not None:
                                 deadline_str=cal_deadline_arg,
                                 base_date=row.get("date"),
                                 evidence=evidence,
-                                user=assigned_to if assigned_to != UNASSIGNED_VALUE else row.get("user")
+                                user=assigned_to if assigned_to != UNASSIGNED_VALUE else row.get("user"),
+                                item_type=row.get("type"),
                             )
-                            st.link_button("📅 Google Cal", cal_data["gcal_url"])
-                            st.download_button(
-                                "💾 Save .ics",
-                                data=cal_data["ics_content"],
-                                file_name=f"task_{m_id}.ics",
-                                mime="text/calendar",
-                                key=f"ics_btn_{m_id}"
-                            )
+                            if cal_data["can_export"]:
+                                kind_lbl = "Meeting" if cal_data["event_kind"] == "scheduled_meeting" else "Reminder"
+                                timing_lbl = "All-day" if cal_data["is_all_day"] else "Timed"
+                                st.caption(f"🗓️ {kind_lbl} • {timing_lbl}")
+                                st.link_button("📅 Google Cal", cal_data["gcal_url"])
+                                st.download_button(
+                                    "💾 Save .ics",
+                                    data=cal_data["ics_content"],
+                                    file_name=f"task_{m_id}.ics",
+                                    mime="text/calendar",
+                                    key=f"ics_btn_{m_id}"
+                                )
+                            else:
+                                st.markdown(":orange-badge[📅 Confirm Date]")
+                                st.caption(cal_data.get("confirmation_message") or "Set an exact date in ✏️ Correct to export.")
 
                         edit_col, fb_card_col, src_col = st.columns([1.2, 1.1, 1])
                         with edit_col:
@@ -1247,20 +1255,24 @@ if uploaded_file is not None:
 
                 q_filter = st.segmented_control(
                     "Filter Questions",
-                    options=["Unanswered (Needs Attention)", "Slow Responses (> 1 hr)", "All Questions", "Resolved"],
-                    default="Unanswered (Needs Attention)",
+                    options=["Unanswered / Uncertain", "Uncertain Only", "Slow Responses (> 1 hr)", "All Questions", "Resolved"],
+                    default="Unanswered / Uncertain",
                     key="questions_filter_segmented"
                 )
 
                 display_qs = []
                 for _, row in q_df.iterrows():
                     m_id = int(row["message_id"])
+                    raw_status = str(row.get("status") or ("Answered" if row["is_answered"] else "Unanswered"))
                     is_user_resolved = st.session_state.resolved_questions_dict.get(m_id, False)
-                    is_unanswered = (not row["is_answered"]) and (not is_user_resolved)
+                    is_unresolved = (not row["is_answered"]) and (not is_user_resolved)
                     gap = row.get("reply_gap_mins") or 0.0
 
-                    if q_filter == "Unanswered (Needs Attention)":
-                        if not is_unanswered:
+                    if q_filter == "Unanswered / Uncertain":
+                        if not is_unresolved:
+                            continue
+                    elif q_filter == "Uncertain Only":
+                        if not (raw_status == "Uncertain" and not is_user_resolved):
                             continue
                     elif q_filter == "Slow Responses (> 1 hr)":
                         if not (row["is_answered"] and gap >= 60):
@@ -1269,13 +1281,13 @@ if uploaded_file is not None:
                         if not (row["is_answered"] or is_user_resolved):
                             continue
 
-                    display_qs.append((row, m_id, is_user_resolved, is_unanswered))
+                    display_qs.append((row, m_id, raw_status, is_user_resolved, is_unresolved))
 
                 if not display_qs:
                     st.success(f"No questions currently matching the '{q_filter}' filter! Everything is up to date.")
                     return
 
-                for row, m_id, is_user_resolved, is_unanswered in display_qs:
+                for row, m_id, raw_status, is_user_resolved, is_unresolved in display_qs:
                     with st.container(border=True):
                         col_q, col_btn = st.columns([3, 1], vertical_alignment="top")
                         with col_q:
@@ -1292,7 +1304,18 @@ if uploaded_file is not None:
                                 st.session_state.resolved_questions_dict[m_id] = checked
                                 st.rerun(scope="fragment")
 
-                            if is_unanswered:
+                            if is_unresolved and raw_status == "Uncertain":
+                                cand_by = row.get("answered_by") or "Participant"
+                                cand_id = row.get("response_message_id")
+                                st.markdown(
+                                    f":orange-badge[❔ Uncertain]  "
+                                    f":gray-badge[Asked {asked_date}]  "
+                                    f":blue-badge[Candidate reply by {cand_by}]"
+                                )
+                                if row.get("response_msg"):
+                                    id_tag = f" [Msg #{int(cand_id)}]" if cand_id else ""
+                                    st.caption(f"💬 **Candidate Reply{id_tag}:** _{row['response_msg']}_")
+                            elif is_unresolved:
                                 st.markdown(
                                     f":red-badge[⚠️ Unanswered]  "
                                     f":gray-badge[Asked {asked_date}]  "
@@ -1301,13 +1324,18 @@ if uploaded_file is not None:
                             else:
                                 ans_by = row.get("answered_by") or "Resolved"
                                 gap_text = f"in {int(row['reply_gap_mins'])}m" if row.get("reply_gap_mins") else ""
+                                ans_id = row.get("response_message_id")
+                                id_tag = f" [Msg #{int(ans_id)}]" if ans_id else ""
                                 st.markdown(
                                     f":green-badge[✅ Answered]  "
                                     f":blue-badge[By: {ans_by} {gap_text}]  "
                                     f":gray-badge[Asked {asked_date}]"
                                 )
                                 if row.get("response_msg"):
-                                    st.caption(f"💬 **Response:** _{row['response_msg']}_")
+                                    st.caption(f"💬 **Response{id_tag}:** _{row['response_msg']}_")
+
+                            if row.get("status_reason"):
+                                st.caption(f"ℹ️ **Why:** {row['status_reason']}")
 
                         with col_btn:
                             with st.expander(f"🔎 Context (#{m_id})"):

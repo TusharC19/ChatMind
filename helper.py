@@ -979,65 +979,250 @@ def search_chat_messages(df, query="", selected_user="Overall"):
 # CALENDAR EVENT SYNCHRONIZATION
 # ---------------------------------------------------------
 
-def create_calendar_entry(title, deadline_str=None, base_date=None, evidence="", user=""):
+def _escape_ics_text(value):
+    """Escape text values per RFC 5545 (backslashes, semicolons, commas, newlines)."""
+    text = str(value or "")
+    text = text.replace("\\", "\\\\")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = text.replace("\n", "\\n")
+    text = text.replace(";", "\\;")
+    text = text.replace(",", "\\,")
+    return text
+
+
+def validate_ics_content(ics_text):
+    """Validate basic RFC 5545 structural and CRLF requirements for generated .ics text."""
+    if not isinstance(ics_text, str) or not ics_text.strip():
+        return False
+    if "\r\n" not in ics_text:
+        return False
+    required_markers = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "BEGIN:VEVENT",
+        "UID:",
+        "DTSTAMP:",
+        "DTSTART",
+        "DTEND",
+        "SUMMARY:",
+        "END:VEVENT",
+        "END:VCALENDAR",
+    ]
+    if not all(marker in ics_text for marker in required_markers):
+        return False
+
+    # Ensure every non-empty line conforms to RFC 5545 property format (KEY[;PARAMS]:VALUE)
+    for line in ics_text.split("\r\n"):
+        if not line:
+            continue
+        if ":" not in line:
+            return False
+    return True
+
+
+def _extract_explicit_time(deadline_text):
     """
-    Generate Google Calendar web link and standard .ics calendar string
-    from an extracted task or deadline.
+    Extract explicit clock time (hour, minute) ONLY when unambiguous.
+    Returns (hour, minute) or None.
     """
+    if not deadline_text:
+        return None
+    text_lower = str(deadline_text).lower()
+
+    # 12-hour format with explicit AM/PM: "4:30 pm", "9 am"
+    m12 = re.search(r"\b(1[0-2]|0?[1-9])(?::([0-5]\d))?\s*(am|pm)\b", text_lower)
+    if m12:
+        hour = int(m12.group(1))
+        minute = int(m12.group(2) or 0)
+        ampm = m12.group(3)
+        if ampm == "pm" and hour != 12:
+            hour += 12
+        elif ampm == "am" and hour == 12:
+            hour = 0
+        return hour, minute
+
+    # 24-hour HH:MM format (excluding bare date separators): "16:30", "09:00"
+    m24 = re.search(r"\b([01]?\d|2[0-3]):([0-5]\d)\b", text_lower)
+    if m24:
+        return int(m24.group(1)), int(m24.group(2))
+
+    # Hinglish "baje" ONLY when paired with morning/evening/night qualifier
+    mbaje = re.search(r"\b(\d{1,2})\s*(?:baje|bje)\b", text_lower)
+    if mbaje:
+        h = int(mbaje.group(1))
+        if 1 <= h <= 12:
+            if any(q in text_lower for q in ["shaam", "evening", "raat", "night", "dopahar", "afternoon"]):
+                if h < 12:
+                    h += 12
+                return h, 0
+            if any(q in text_lower for q in ["subah", "morning"]):
+                if h == 12:
+                    h = 0
+                return h, 0
+
+    return None
+
+
+def _classify_calendar_event_kind(title, evidence="", item_type=None):
+    """Distinguish a scheduled meeting from a deadline reminder."""
+    if item_type and str(item_type).strip().lower() == "meeting":
+        return "scheduled_meeting"
+    combined = f"{title or ''} {evidence or ''}".lower()
+    meeting_cues = [
+        "meeting", "call", "sync", "standup", "demo", "class",
+        "lecture", "session", "interview", "zoom", "meet"
+    ]
+    if any(re.search(rf"\b{cue}\b", combined) for cue in meeting_cues):
+        return "scheduled_meeting"
+    return "deadline_reminder"
+
+
+def create_calendar_entry(
+    title,
+    deadline_str=None,
+    base_date=None,
+    evidence="",
+    user="",
+    item_type=None,
+    timezone_name=None,
+):
+    """
+    Generate Google Calendar link and RFC 5545 .ics string ONLY when the
+    deadline date can be resolved unambiguously.
+
+    - Date-only deadlines produce an all-day event (no fabricated 1-hour timed slot).
+    - Explicit date + time produce a timed event with optional timezone.
+    - Ambiguous or missing dates return can_export=False and needs_confirmation=True.
+    """
+    import hashlib
     import urllib.parse
-    from datetime import datetime, timedelta
+    from datetime import datetime, time as dt_time, timedelta, timezone
+    from ai.commitment_utils import normalize_deadline_expression
 
     title_clean = str(title or "WhatsApp Action Item").strip()
     evidence_clean = str(evidence or "").strip()
-    user_clean = str(user or "Chat Participant").strip()
+    user_clean = str(user or "Unassigned").strip()
+    event_kind = _classify_calendar_event_kind(title_clean, evidence_clean, item_type=item_type)
 
-    # Determine base datetime
-    start_dt = None
-    if base_date:
-        try:
-            start_dt = pd.to_datetime(base_date)
-        except Exception:
-            pass
+    dl_info = normalize_deadline_expression(deadline_str, base_date=base_date)
+    deadline_text = dl_info["deadline_text"]
+    norm_date_str = dl_info["normalized_deadline"]
+    dl_status = dl_info["deadline_status"]
 
-    if start_dt is None or pd.isna(start_dt):
-        start_dt = datetime.now()
+    if not norm_date_str:
+        conf_msg = (
+            f"Deadline '{deadline_text}' is ambiguous — please confirm an exact date before exporting."
+            if deadline_text
+            else "No deadline date specified — confirm a date before exporting."
+        )
+        return {
+            "can_export": False,
+            "needs_confirmation": True,
+            "resolution_status": dl_status,
+            "deadline_text": deadline_text,
+            "normalized_deadline": None,
+            "is_all_day": False,
+            "event_kind": event_kind,
+            "timezone": timezone_name,
+            "gcal_url": None,
+            "ics_content": None,
+            "ics_valid": False,
+            "confirmation_message": conf_msg,
+        }
 
-    # Apply relative shifts in deadline
-    d_lower = str(deadline_str or "").lower()
-    if any(w in d_lower for w in ["kal", "tomorrow"]):
-        start_dt = start_dt + timedelta(days=1)
-    elif any(w in d_lower for w in ["parso", "day after tomorrow"]):
-        start_dt = start_dt + timedelta(days=2)
+    resolved_date = datetime.strptime(norm_date_str, "%Y-%m-%d").date()
+    explicit_time = _extract_explicit_time(deadline_text)
 
-    end_dt = start_dt + timedelta(hours=1)
-    start_fmt = start_dt.strftime("%Y%m%dT%H%M00")
-    end_fmt = end_dt.strftime("%Y%m%dT%H%M00")
-
-    details_text = f"Action Item from WhatsApp Chat ({user_clean}).\nEvidence: \"{evidence_clean}\"\nSource: ChatMind"
-    gcal_url = (
-        "https://calendar.google.com/calendar/render?action=TEMPLATE&"
-        f"text={urllib.parse.quote(title_clean)}&"
-        f"dates={start_fmt}/{end_fmt}&"
-        f"details={urllib.parse.quote(details_text)}"
+    kind_label = "Scheduled Meeting" if event_kind == "scheduled_meeting" else "Deadline Reminder"
+    summary_text = f"[{kind_label}] {title_clean}"
+    details_text = (
+        f"Type: {kind_label}\n"
+        f"Owner: {user_clean}\n"
+        f"Original Deadline Wording: {deadline_text}\n"
+        f"Evidence: \"{evidence_clean}\"\n"
+        "Source: ChatMind"
     )
 
-    ics_content = (
-        "BEGIN:VCALENDAR\n"
-        "VERSION:2.0\n"
-        "PRODID:-//ChatMind//WhatsApp Task//EN\n"
-        "BEGIN:VEVENT\n"
-        f"SUMMARY:{title_clean}\n"
-        f"DESCRIPTION:{details_text}\n"
-        f"DTSTART:{start_fmt}\n"
-        f"DTEND:{end_fmt}\n"
-        "STATUS:CONFIRMED\n"
-        "END:VEVENT\n"
-        "END:VCALENDAR"
-    )
+    tz_clean = str(timezone_name).strip() if timezone_name else None
+
+    if explicit_time is None:
+        # All-day event (RFC 5545 VALUE=DATE; end date is exclusive next day)
+        is_all_day = True
+        start_val = resolved_date.strftime("%Y%m%d")
+        end_val = (resolved_date + timedelta(days=1)).strftime("%Y%m%d")
+        gcal_dates = f"{start_val}/{end_val}"
+        dtstart_line = f"DTSTART;VALUE=DATE:{start_val}"
+        dtend_line = f"DTEND;VALUE=DATE:{end_val}"
+    else:
+        is_all_day = False
+        hour, minute = explicit_time
+        start_dt = datetime.combine(resolved_date, dt_time(hour, minute))
+        duration = timedelta(hours=1) if event_kind == "scheduled_meeting" else timedelta(minutes=30)
+        end_dt = start_dt + duration
+        start_fmt = start_dt.strftime("%Y%m%dT%H%M00")
+        end_fmt = end_dt.strftime("%Y%m%dT%H%M00")
+
+        if tz_clean and tz_clean.upper() in {"UTC", "Z", "ETC/UTC"}:
+            gcal_dates = f"{start_fmt}Z/{end_fmt}Z"
+            dtstart_line = f"DTSTART:{start_fmt}Z"
+            dtend_line = f"DTEND:{end_fmt}Z"
+        elif tz_clean:
+            gcal_dates = f"{start_fmt}/{end_fmt}"
+            dtstart_line = f"DTSTART;TZID={tz_clean}:{start_fmt}"
+            dtend_line = f"DTEND;TZID={tz_clean}:{end_fmt}"
+        else:
+            gcal_dates = f"{start_fmt}/{end_fmt}"
+            dtstart_line = f"DTSTART:{start_fmt}"
+            dtend_line = f"DTEND:{end_fmt}"
+
+    gcal_params = {
+        "action": "TEMPLATE",
+        "text": summary_text,
+        "dates": gcal_dates,
+        "details": details_text,
+    }
+    if not is_all_day and tz_clean:
+        gcal_params["ctz"] = tz_clean
+
+    gcal_url = "https://calendar.google.com/calendar/render?" + urllib.parse.urlencode(gcal_params)
+
+    uid_hash = hashlib.sha256(f"{title_clean}|{norm_date_str}|{user_clean}".encode("utf-8")).hexdigest()[:16]
+    dtstamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    category = "MEETING" if event_kind == "scheduled_meeting" else "DEADLINE"
+
+    ics_lines = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//ChatMind//WhatsApp Action//EN",
+        "CALSCALE:GREGORIAN",
+        "BEGIN:VEVENT",
+        f"UID:chatmind-{uid_hash}@chatmind.local",
+        f"DTSTAMP:{dtstamp}",
+        dtstart_line,
+        dtend_line,
+        f"SUMMARY:{_escape_ics_text(summary_text)}",
+        f"DESCRIPTION:{_escape_ics_text(details_text)}",
+        f"CATEGORIES:{category}",
+        "STATUS:CONFIRMED",
+        "END:VEVENT",
+        "END:VCALENDAR",
+    ]
+    ics_content = "\r\n".join(ics_lines) + "\r\n"
+    ics_valid = validate_ics_content(ics_content)
 
     return {
+        "can_export": True,
+        "needs_confirmation": False,
+        "resolution_status": "resolved",
+        "deadline_text": deadline_text,
+        "normalized_deadline": norm_date_str,
+        "is_all_day": is_all_day,
+        "event_kind": event_kind,
+        "timezone": tz_clean,
         "gcal_url": gcal_url,
-        "ics_content": ics_content
+        "ics_content": ics_content,
+        "ics_valid": ics_valid,
+        "confirmation_message": None,
     }
 
 
@@ -1045,52 +1230,155 @@ def create_calendar_entry(title, deadline_str=None, base_date=None, evidence="",
 # UNANSWERED QUESTIONS & COMMITMENT TRACKING
 # ---------------------------------------------------------
 
+_Q_STOPWORDS = {
+    "the", "and", "for", "with", "that", "this", "from", "have", "what",
+    "when", "where", "who", "whom", "whose", "which", "were", "was", "are",
+    "is", "am", "can", "could", "would", "should", "will", "did", "does",
+    "do", "anyone", "someone", "please", "pls", "plz", "bhai", "yaar",
+    "kya", "kab", "kaha", "kahan", "kidhar", "kaise", "kyu", "kyun",
+    "kisne", "kaun", "konsa", "kaunsa", "kitna", "kitne", "hai", "hain",
+    "ho", "ko", "ka", "ki", "ke", "me", "mein", "pe", "se", "par", "na",
+}
+
+
+def _question_topic_tokens(text):
+    tokens = re.findall(r"[a-zA-Z0-9]+", str(text or "").lower())
+    return {t for t in tokens if len(t) >= 3 and t not in _Q_STOPWORDS}
+
+
+def _evaluate_candidate_reply(q_msg, q_tokens, next_msg, is_open_wh, is_share_req):
+    """
+    Score a candidate reply message from another participant against a question.
+    Returns (score, outcome_hint, reason).
+    """
+    clean_next = re.sub(r"https?://\S+|www\.\S+", "", str(next_msg or "")).strip()
+    next_lower = clean_next.lower()
+    has_url = bool(re.search(r"https?://|www\.", str(next_msg or ""), re.I))
+    is_media = str(next_msg or "").strip() == "<Media omitted>"
+
+    # 1. Explicit deferral / uncertainty expressions (when no substantive answer follows)
+    deferral_pat = re.compile(
+        r"\b(wait|hold\s+on|let\s+me\s+check|check\s+karke\s+batata|"
+        r"dekh\s+ke\s+batata|dekh\s+ke\s+btata|baad\s+me\s+batata|pata\s+nahi|pta\s+nahi|"
+        r"not\s+sure|idk|don'?t\s+know|shyad|shayad)\b",
+        re.I,
+    )
+    if deferral_pat.search(next_lower) or re.fullmatch(r"i(?:'ll|\s+will)\s+check[.!]*", next_lower):
+        return 0.6, "Uncertain", "Participant acknowledged or deferred checking; no confirmed answer yet."
+
+    # 2. Pure follow-up question without substantive answer
+    if "?" in clean_next and len(_question_topic_tokens(clean_next) & q_tokens) == 0:
+        return 0.0, "Unanswered", "Follow-up message was another question without answering."
+
+    # 3. Media or external URL response
+    if is_media or has_url:
+        if is_share_req:
+            return 1.3, "Answered", "Media or link shared directly in response to a file/resource request."
+        if len(clean_next.split()) <= 2:
+            return 0.55, "Uncertain", "Media or link posted shortly after question; unclear if it directly answers."
+
+    # 4. Topic / lexical overlap between question and reply (exact or 4+ char prefix stem)
+    r_tokens = _question_topic_tokens(clean_next)
+    exact_overlap = q_tokens & r_tokens
+    stem_overlap = set()
+    for qt in q_tokens:
+        for rt in r_tokens:
+            if len(qt) >= 4 and len(rt) >= 4 and (qt.startswith(rt[:4]) or rt.startswith(qt[:4])):
+                stem_overlap.add(qt)
+    all_overlap = exact_overlap | stem_overlap
+
+    score = 0.0
+    reasons = []
+
+    if all_overlap:
+        score += 0.7 * len(all_overlap)
+        reasons.append(f"Matched topic terms ({', '.join(sorted(all_overlap)[:3])})")
+
+    # 5. Expected entity alignment (time/date answers to when/time questions)
+    q_lower = str(q_msg or "").lower()
+    asks_when = bool(re.search(r"\b(when|what\s+time|kab|kitne\s+baje|deadline|date|schedule)\b", q_lower))
+    has_time_entity = bool(re.search(
+        r"\b(\d{1,2}(?::\d{2})?\s*(?:am|pm|baje|bje)|today|tomorrow|tonight|kal|aaj|parso|"
+        r"monday|tuesday|wednesday|thursday|friday|saturday|sunday|\d{4}-\d{2}-\d{2})\b",
+        next_lower,
+    ))
+    if asks_when and has_time_entity:
+        score += 1.0
+        reasons.append("Provided time/date details for schedule question")
+
+    # 6. Action/share confirmation words for requests ("sent", "bhej diya", "done", "attached")
+    share_confirm_pat = re.compile(
+        r"\b(sent|bhej\s+diya|bhej\s+rha|bhej\s+raha|shared|attached|uploaded|kar\s+diya|"
+        r"i(?:'ll|\s+will)\s+(?:send|check|fix|upload|submit|do))\b",
+        re.I,
+    )
+    if share_confirm_pat.search(next_lower) and (all_overlap or is_share_req):
+        score += 0.9
+        reasons.append("Explicit confirmation or commitment addressing the request")
+
+    # 7. Affirmative / negative direct replies for Yes/No questions vs open Wh-questions
+    yes_no_pat = re.compile(
+        r"\b(yes|yeah|yep|yup|no|nope|haan|ha|haa|nahi|nahin|done|kar\s+diya|ho\s+gaya|already)\b",
+        re.I,
+    )
+    generic_ack_pat = re.compile(r"^(ok|okay|okk|k|kk|hmm|hm|acha|accha|theek|thik|noted|seen|thanks|thank you)[.!]*$", re.I)
+
+    if generic_ack_pat.fullmatch(next_lower):
+        if not is_open_wh and not is_share_req:
+            return 0.65, "Uncertain", f"Generic acknowledgment ('{clean_next}') without explicit details."
+        return 0.65, "Uncertain", f"Generic acknowledgment ('{clean_next}') did not answer the open question."
+
+    if yes_no_pat.search(next_lower):
+        if not is_open_wh:
+            score += 1.0
+            reasons.append("Direct yes/no confirmation to closed question")
+        elif len(clean_next.split()) <= 3:
+            score += 0.5
+            reasons.append("Brief yes/no reply to an open question; may be incomplete")
+
+    if score >= 1.0:
+        return score, "Answered", "; ".join(reasons) + "."
+    if score >= 0.45:
+        return score, "Uncertain", ("; ".join(reasons) if reasons else "Partial contextual overlap without conclusive answer") + "."
+
+    return 0.0, "Unanswered", "Subsequent message(s) had low topical relevance to the question."
+
+
 def detect_unanswered_questions(df, selected_user="Overall"):
     """
     Detect questions and requests in the chat and evaluate whether
-    subsequent messages from other participants responded or if they were left unanswered.
+    subsequent messages from other participants clearly answered them,
+    left them unanswered, or gave an uncertain/partial reply.
 
-    Parameters
-    ----------
-    df : pd.DataFrame
-        Preprocessed chat DataFrame.
-    selected_user : str, optional
-        Filter results by a specific participant, by default "Overall".
-
-    Returns
-    -------
-    pd.DataFrame
-        DataFrame with columns:
-        - message_id
-        - asker
-        - question
-        - asked_at
-        - status ('Answered' or 'Unanswered')
-        - is_answered (bool)
-        - answered_by (str or None)
-        - answered_at (datetime or None)
-        - reply_gap_mins (float or None)
-        - response_msg (str or None)
+    Returns DataFrame with columns:
+    - message_id, asker, question, asked_at
+    - status ('Answered' | 'Unanswered' | 'Uncertain')
+    - is_answered (bool, True only when status == 'Answered')
+    - answered_by, answered_at, reply_gap_mins, response_msg
+    - response_message_id, status_reason
     """
     cols = [
         'message_id', 'asker', 'question', 'asked_at',
         'status', 'is_answered', 'answered_by', 'answered_at',
-        'reply_gap_mins', 'response_msg'
+        'reply_gap_mins', 'response_msg', 'response_message_id', 'status_reason'
     ]
     if df is None or df.empty:
         return pd.DataFrame(columns=cols)
 
     q_pattern = re.compile(
-        r'(\?|\b(who|what|where|when|why|how|can\s+you|could\s+you|is\s+anyone|does\s+anyone|'
-        r'any\s+update|pls\s+send|please\s+send|kab|kaha|kidhar|kaise|kyu|kyun|kisne|kaun|kya|'
-        r'bhej\s+de|bhejo|kisi\s+ke\s+paas|koi\s+batayega|update\s+karo)\b)',
+        r'(\?|\b(who|what|where|when|why|how|which|can\s+you|could\s+you|is\s+anyone|does\s+anyone|did\s+anyone|'
+        r'any\s+update|pls\s+send|please\s+send|kab|kaha|kahan|kidhar|kaise|kyu|kyun|kisne|kaun|kya|konsa|kaunsa|'
+        r'kitna|kitne|bhej\s+de|bhejo|kisi\s+ke\s+paas|koi\s+batayega|update\s+karo)\b)',
         re.I
     )
 
-    acknowledgment_pattern = re.compile(
-        r'\b(ha|haa|haan|yes|yeah|yep|ok|okay|theek|thik|done|sent|bhej\s+diya|dekh|kal|aaj|'
-        r'nahi|nahin|no|nope|wait|hold\s+on|let\s+me|check\s+karo|here|attached)\b',
-        re.I
+    open_wh_pattern = re.compile(
+        r'\b(who|what|where|when|why|how|which|kab|kaha|kahan|kidhar|kaise|kyu|kyun|kisne|kaun|kya|konsa|kaunsa|kitna|kitne)\b',
+        re.I,
+    )
+    share_req_pattern = re.compile(
+        r'\b(send|share|upload|forward|bhej|bhejo|link|pdf|file|notes|photo|screenshot|doc)\b',
+        re.I,
     )
 
     url_pattern = re.compile(r'https?://\S+|www\.\S+', re.I)
@@ -1116,16 +1404,15 @@ def detect_unanswered_questions(df, selected_user="Overall"):
         if not clean_text or not q_pattern.search(clean_text):
             continue
 
-        answered = False
-        answered_by = None
-        answered_time = None
-        reply_gap_minutes = None
-        response_msg = None
+        is_open_wh = bool(open_wh_pattern.search(clean_text))
+        is_share_req = bool(share_req_pattern.search(clean_text))
+        q_tokens = _question_topic_tokens(clean_text)
 
         curr_time = row['date_dt']
+        best_candidate = None  # (score, outcome, reason, next_row, time_diff)
 
-        # Look ahead up to 12 messages or 12 hours
-        for j in range(i + 1, min(i + 12, n)):
+        # Look ahead up to 25 messages or 48 hours to allow delayed replies past unrelated chatter
+        for j in range(i + 1, min(i + 25, n)):
             next_row = working_df.iloc[j]
             next_user = str(next_row.get('user', '')).strip()
             next_msg = str(next_row.get('message', '')).strip()
@@ -1138,35 +1425,63 @@ def detect_unanswered_questions(df, selected_user="Overall"):
                 except Exception:
                     time_diff = 0.0
 
-            if time_diff > 12 * 60:
+            if time_diff > 48 * 60:
                 break
 
-            if next_user != user and next_user != 'group_notification':
-                clean_next = url_pattern.sub('', next_msg).strip()
-                if (
-                    acknowledgment_pattern.search(clean_next)
-                    or next_msg == '<Media omitted>'
-                    or 'http' in next_msg
-                    or '?' not in clean_next
-                ):
-                    answered = True
-                    answered_by = next_user
-                    answered_time = next_row['date']
-                    reply_gap_minutes = round(time_diff, 1)
-                    response_msg = next_msg
-                    break
+            if next_user == user or next_user == 'group_notification' or not next_msg:
+                continue
+
+            score, outcome, reason = _evaluate_candidate_reply(
+                clean_text, q_tokens, next_msg, is_open_wh, is_share_req
+            )
+
+            # For generic acknowledgements/deferrals without topic overlap,
+            # prefer the closest reply rather than attributing a reply meant for a later question.
+            if outcome == "Uncertain":
+                score = max(0.01, score - 0.02 * (j - i - 1))
+
+            if best_candidate is None or score > best_candidate[0]:
+                best_candidate = (score, outcome, reason, next_row, time_diff)
+
+            # Stop early only on a clear, high-confidence answer
+            if outcome == "Answered" and score >= 1.3:
+                break
+
+        if best_candidate is not None and best_candidate[1] in {"Answered", "Uncertain"}:
+            _, status, reason, cand_row, cand_gap = best_candidate
+            is_answered = status == "Answered"
+            answered_by = str(cand_row.get('user', '')).strip()
+            answered_time = cand_row.get('date')
+            reply_gap_minutes = round(cand_gap, 1)
+            response_msg = str(cand_row.get('message', '')).strip()
+            response_msg_id = int(cand_row['message_id'])
+        else:
+            status = "Unanswered"
+            is_answered = False
+            answered_by = None
+            answered_time = None
+            reply_gap_minutes = None
+            response_msg = None
+            response_msg_id = None
+            reason = (
+                best_candidate[2]
+                if best_candidate is not None
+                else "No subsequent reply from other participants within the lookahead window."
+            )
 
         results.append({
             'message_id': int(row['message_id']),
             'asker': user,
             'question': msg,
             'asked_at': row['date'],
-            'status': 'Answered' if answered else 'Unanswered',
-            'is_answered': answered,
+            'status': status,
+            'is_answered': is_answered,
             'answered_by': answered_by,
             'answered_at': answered_time,
             'reply_gap_mins': reply_gap_minutes,
-            'response_msg': response_msg
+            'response_msg': response_msg,
+            'response_message_id': response_msg_id,
+            'status_reason': reason,
         })
 
     res_df = pd.DataFrame(results)
@@ -1249,18 +1564,22 @@ def generate_chat_digest(df, actionable_df=None, unanswered_df=None, action_stat
         lines.append("• No explicit action items recorded.")
     lines.append("")
 
-    # Unanswered Questions
+    # Unanswered & Uncertain Questions
     lines.append("━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-    lines.append("❓ *OPEN & UNANSWERED QUESTIONS*")
+    lines.append("❓ *OPEN & UNRESOLVED QUESTIONS*")
     if unanswered_df is not None and not unanswered_df.empty:
-        pending_qs = unanswered_df[~unanswered_df['is_answered']]
+        pending_qs = unanswered_df[~unanswered_df['is_answered'].astype(bool)]
         if not pending_qs.empty:
             for _, q in pending_qs.iterrows():
                 q_date = q['asked_at'].strftime('%d %b, %H:%M') if hasattr(q['asked_at'], 'strftime') else str(q['asked_at'])
-                lines.append(f"• *{q['asker']}* ({q_date}):")
+                q_status = str(q.get('status') or 'Unanswered')
+                tag = "[UNCERTAIN]" if q_status == "Uncertain" else "[UNANSWERED]"
+                lines.append(f"• {tag} *{q['asker']}* ({q_date}):")
                 lines.append(f"   \"{q['question']}\"")
+                if q_status == "Uncertain" and q.get("response_msg"):
+                    lines.append(f"   _Candidate reply (#{q.get('response_message_id', '?')}): {q['response_msg']}_")
         else:
-            lines.append("• All identified questions have received responses! 🎉")
+            lines.append("• All identified questions have received clear responses! 🎉")
     else:
         lines.append("• No open questions detected.")
 
